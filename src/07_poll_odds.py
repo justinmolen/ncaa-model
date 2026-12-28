@@ -16,7 +16,7 @@ url = "https://api.the-odds-api.com/v4/sports/basketball_ncaab/odds"
 params = {
     "apiKey": API_KEY,
     "regions": "us",
-    "markets": "spreads,totals",
+    "markets": "spreads,totals,h2h",
     "oddsFormat": "american",
 }
 
