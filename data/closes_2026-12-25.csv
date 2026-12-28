@@ -1,0 +1,7 @@
+event_id,away_canon,home_canon,market,side,price,market_line,closing_line,closing_home_price,closing_away_price,actual_result
+a510424cdc0771e98b35466d95527fb2,Virginia,Clemson,spreads,Clemson,-109.0,10.5,,,,
+a510424cdc0771e98b35466d95527fb2,Virginia,Clemson,totals,Under,-113.0,140.5,,,,
+acfeda6cc1ee0242b2126833f73262d5,San Diego State,UCLA,totals,Over,-113.0,148.5,,,,
+32b9775f096e2a7e0f7c41d7e35d20de,Syracuse,Florida St.,totals,Under,-109.0,160.5,,,,
+234bc707ac290092cf9301880e952769,N.C. State,Miami FL,totals,Under,-107.0,156.5,,,,
+acfeda6cc1ee0242b2126833f73262d5,San Diego State,UCLA,spreads,San Diego St.,-112.0,9.5,,,,
