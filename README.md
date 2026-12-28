@@ -40,3 +40,33 @@ The default `SPREAD_SIGMA = 11.0` is inherited as an initial assumption,
 not a moneyline-calibrated estimate. Treat edge and expected ROI as
 experimental diagnostics until validated with a proper chronological
 out-of-sample backtest. The script does not place bets.
+
+## Historical moneyline backtest
+
+After enough pre-tip h2h and spread snapshots have been collected, run:
+
+```bash
+python scripts/backtest_moneyline.py
+```
+
+The backtest:
+- Uses the latest h2h and spread snapshots captured before scheduled tip.
+- Restricts the sample to games with an available closing/near-tip spread
+  within 6.5 points of pick'em.
+- Joins completed outcomes from `games_backtest_d1` by team pair and date.
+- Rebuilds EWMA team ratings using only games dated before each event.
+- Reports model vs. no-vig market log loss and Brier score, plus flat-stake
+  ROI at probability-edge thresholds.
+- Exports matched observations to `data/moneyline_backtest.csv`.
+
+Options:
+
+```bash
+python scripts/backtest_moneyline.py --close-spread-max 4.5 --min-edge-pp 2 --sigma 11
+```
+
+This backtest requires historical `h2h` snapshots. Adding `h2h` to the
+poller does not create historical odds retroactively. If the database only
+contains recent snapshots, the matched sample will be small or empty.
+Results are exploratory until there is a sufficiently large chronological
+sample and calibration is assessed on a held-out period.
