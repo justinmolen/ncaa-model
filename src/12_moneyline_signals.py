@@ -129,9 +129,13 @@ def build_signals(odds: pd.DataFrame, games: pd.DataFrame, overrides: dict,
     # Latest h2h snapshot per event/book. Pair it with the latest spread snapshot
     # from that same book to identify close-spread games.
     h2h = odds[odds["market"] == "h2h"]
-    latest_h2h = h2h.sort_values("captured_dt").groupby(
-        ["event_id", "bookmaker"], as_index=False
-    ).tail(1)
+    latest_h2h_times = h2h.groupby(["event_id", "bookmaker"])["captured_dt"].max()
+    latest_h2h = h2h.merge(
+        latest_h2h_times.rename("latest_capture"),
+        left_on=["event_id", "bookmaker", "captured_dt"],
+        right_on=["event_id", "bookmaker", "latest_capture"],
+        how="inner",
+    )
 
     rows = []
     for (event_id, bookmaker), ml_group in latest_h2h.groupby(["event_id", "bookmaker"]):
