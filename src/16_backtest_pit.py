@@ -94,6 +94,8 @@ def run_season(df, prior, lam, half_life, carry):
             poss = tempo[-1] + tempo[h] + tempo[v]
             preds.append((g.id, (eh - ea) * poss / 100, (eh + ea) * poss / 100))
         for g in games.itertuples():  # results enter only after the day is predicted
+            if pd.isna(g.hp):  # not played yet: predict only
+                continue
             h, v = ix[g.home], ix[g.away]
             for off, dfn, sign, pts in ((h, v, g.site, g.hp), (v, h, -g.site, g.ap)):
                 cols = np.array([off, n + dfn, 2 * n, 2 * n + 1])
