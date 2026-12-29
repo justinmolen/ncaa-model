@@ -267,7 +267,7 @@ def main():
             "total_closing", "total_result"]
     log = pd.read_csv(LOG) if LOG.exists() else pd.DataFrame(columns=cols)
     log = log.reindex(columns=cols)
-    for col in ("result", "total_pick", "total_result", "best_total_book"):
+    for col in ("result", "move_pick", "total_pick", "total_result", "best_total_book"):
         log[col] = log[col].astype(object)
     second = torvik(args.offline)
 
