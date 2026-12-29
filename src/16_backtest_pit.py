@@ -59,7 +59,7 @@ def season_frame(season):
     return pd.DataFrame(rows.values()).sort_values(["day", "id"])
 
 
-def run_season(df, prior, lam, half_life, carry):
+def run_season(df, prior, lam, half_life, carry, lag=0):
     """Walk one season day by day. Returns predictions and end-of-season ratings."""
     teams = sorted(set(df.home) | set(df.away))
     ix = {t: i for i, t in enumerate(teams)}
@@ -79,22 +79,17 @@ def run_season(df, prior, lam, half_life, carry):
     ppen = np.r_[np.full(n, lam), 2.0]
     A, a = np.zeros((m, m)), np.zeros(m)
     B, c = np.zeros((k, k)), np.zeros(k)
-    preds, last = [], None
+    preds, last, pending = [], None, []
     for day, games in df.groupby("day"):
         if last is not None:
             d = 0.5 ** ((day - last).days / half_life)
             A, a, B, c = A * d, a * d, B * d, c * d
         last = day
-        beta = np.linalg.solve(A + np.diag(pen), a + pen * b0)
-        tempo = np.linalg.solve(B + np.diag(ppen), c + ppen * p0)
-        for g in games.itertuples():
-            h, v = ix[g.home], ix[g.away]
-            eh = beta[-2] + beta[h] + beta[n + v] + beta[-1] * g.site
-            ea = beta[-2] + beta[v] + beta[n + h] - beta[-1] * g.site
-            poss = tempo[-1] + tempo[h] + tempo[v]
-            preds.append((g.id, (eh - ea) * poss / 100, (eh + ea) * poss / 100))
-        for g in games.itertuples():  # results enter only after the day is predicted
-            if pd.isna(g.hp):  # not played yet: predict only
+        # results from before today minus `lag` days become visible
+        ready = [g for g in pending if (day - g.day).days > lag]
+        pending = [g for g in pending if (day - g.day).days <= lag]
+        for g in ready:
+            if pd.isna(g.hp):  # not played yet
                 continue
             h, v = ix[g.home], ix[g.away]
             for off, dfn, sign, pts in ((h, v, g.site, g.hp), (v, h, -g.site, g.ap)):
@@ -106,6 +101,28 @@ def run_season(df, prior, lam, half_life, carry):
             cols = np.array([h, v, n])
             B[np.ix_(cols, cols)] += 1
             c[cols] += g.pace
+        beta = np.linalg.solve(A + np.diag(pen), a + pen * b0)
+        tempo = np.linalg.solve(B + np.diag(ppen), c + ppen * p0)
+        for g in games.itertuples():
+            h, v = ix[g.home], ix[g.away]
+            eh = beta[-2] + beta[h] + beta[n + v] + beta[-1] * g.site
+            ea = beta[-2] + beta[v] + beta[n + h] - beta[-1] * g.site
+            poss = tempo[-1] + tempo[h] + tempo[v]
+            preds.append((g.id, (eh - ea) * poss / 100, (eh + ea) * poss / 100))
+        pending += list(games.itertuples())
+    for g in pending:  # season over: add whatever is left for the end ratings
+        if pd.isna(g.hp):
+            continue
+        h, v = ix[g.home], ix[g.away]
+        for off, dfn, sign, pts in ((h, v, g.site, g.hp), (v, h, -g.site, g.ap)):
+            cols = np.array([off, n + dfn, 2 * n, 2 * n + 1])
+            x = np.array([1.0, 1.0, 1.0, sign])
+            w = g.poss / 68
+            A[np.ix_(cols, cols)] += w * np.outer(x, x)
+            a[cols] += w * x * (100 * pts / g.poss)
+        cols = np.array([h, v, n])
+        B[np.ix_(cols, cols)] += 1
+        c[cols] += g.pace
     beta = np.linalg.solve(A + np.diag(pen), a + pen * b0)
     tempo = np.linalg.solve(B + np.diag(ppen), c + ppen * p0)
     end = ({t: (beta[i], beta[n + i]) for t, i in ix.items()},
