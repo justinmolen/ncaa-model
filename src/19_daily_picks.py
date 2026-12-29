@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import re
+import sqlite3
 import unicodedata
 from datetime import timedelta
 from pathlib import Path
@@ -30,6 +31,7 @@ TORVIK_URL = f"https://barttorvik.com/{SEASON}_super_sked.json"
 TORVIK_FILE = Path(f"data/raw/{SEASON}_super_sked.json")
 # Torvik spelling -> CollegeBasketballData spelling, after normalising
 ALIASES = {
+    "missvalleystate": "mississippivalleystate",
     "american": "americanuniversity",
     "appalachianstate": "appstate",
     "calbaptist": "californiabaptist",
@@ -94,6 +96,51 @@ def torvik(offline):
             continue
         a, b = team_key(str(r[8])), team_key(str(r[14]))
         out[day, a, b], out[day, b, a] = margin, -margin
+    return out
+
+
+ODDS_DB = Path("data/ncaab.db")
+
+
+def odds_team(name, known):
+    """Map an Odds API name such as 'Iowa St Cyclones' to our team key."""
+    words = name.split()
+    words = [words[0]] + ["State" if w in ("St", "St.") else w for w in words[1:]]
+    # drop mascot words until a known school name is left (longest match wins)
+    for n in range(len(words), 0, -1):
+        key = team_key(" ".join(words[:n]))
+        if key in known:
+            return key
+
+
+def best_prices(now, known):
+    """Best saved spread per team, from each book's latest poll before now."""
+    if not ODDS_DB.exists():
+        return {}
+    with sqlite3.connect(ODDS_DB) as conn:
+        try:
+            odds = pd.read_sql(
+                "select captured_at, event_id, commence_time, home_team, away_team, bookmaker, "
+                "outcome_name, point, price from odds_snapshots where market = 'spreads'", conn)
+        except pd.errors.DatabaseError:
+            return {}
+    if odds.empty:
+        return {}
+    odds["seen"] = pd.to_datetime(odds.captured_at, utc=True, format="ISO8601")
+    odds["tip"] = pd.to_datetime(odds.commence_time, utc=True)
+    odds = odds[(odds.seen <= now) & (odds.tip > now) & (now - odds.seen <= timedelta(hours=24))]
+    odds = odds.sort_values("seen").groupby(["event_id", "bookmaker", "outcome_name"]).tail(1)
+    out = {}
+    for _, event in odds.groupby("event_id"):
+        first = event.iloc[0]
+        home, away = odds_team(first.home_team, known), odds_team(first.away_team, known)
+        if not home or not away:
+            continue
+        day = first.tip.tz_convert("America/New_York").date()
+        for name, rows in event.groupby("outcome_name"):
+            side = "home" if name == first.home_team else "away"
+            top = rows.sort_values(["point", "price"]).iloc[-1]  # most points, then best price
+            out[day, home, away, side] = (float(top.point), int(top.price), top.bookmaker, top.seen)
     return out
 
 
@@ -209,6 +256,13 @@ def grade(log):
     return log
 
 
+def best_text(r):
+    if "best_book" not in r:
+        return "\n      no saved book price"
+    return (f"\n      best: {r['best_line']:+g} ({r['best_price']:+d}) at {r['best_book']}, "
+            f"seen {r['best_age_hours']:g}h ago")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--offline", action="store_true", help="use saved files only")
@@ -221,7 +275,8 @@ def main():
 
     cols = ["logged_at", "game_id", "tipoff", "away", "home", "model_margin", "line", "open_line",
             "gap", "pick_side", "pick", "qualifies", "closing_line", "moved_toward_pick", "result",
-            "torvik_margin", "predicted_close", "predicted_move", "move_pick", "check_line"]
+            "torvik_margin", "predicted_close", "predicted_move", "move_pick", "check_line",
+            "best_line", "best_price", "best_book", "best_age_hours"]
     log = pd.read_csv(LOG) if LOG.exists() else pd.DataFrame(columns=cols)
     log = log.reindex(columns=cols)
     log["result"] = log["result"].astype(object)
@@ -248,6 +303,18 @@ def main():
                 predicted_close=round(r.line + move, 2), predicted_move=round(move, 2),
                 move_pick=f"{move_side[0]} {move_side[1]:+g}" if abs(move) >= 1 and not suspect else "",
                 check_line=suspect))
+    known = {team_key(g[k]) for g in bt.load(SEASON, "games") for k in ("homeTeam", "awayTeam")}
+    prices = best_prices(now, known)
+    for r in new:  # best book price for the side we would take
+        day = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York").date()
+        side = r["pick_side"]
+        if r["move_pick"]:
+            side = "home" if r["predicted_move"] > 0 else "away"
+        found = prices.get((day, team_key(r["home"]), team_key(r["away"]), side))
+        if found:
+            point, price, book, seen = found
+            r.update(best_line=point, best_price=price, best_book=book,
+                     best_age_hours=round((now - seen).total_seconds() / 3600, 1))
     if new:
         log = pd.concat([log, pd.DataFrame(new, columns=cols)], ignore_index=True)
     # record Torvik's projection once, only while the game is still ahead
@@ -271,13 +338,13 @@ def main():
     print(f"Logged {len(new)} new games, {len(q)} with a {THRESHOLD:g}+ point gap.")
     for r in sorted(q, key=lambda r: r["tipoff"]):
         tip = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York")
-        print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['pick']}  (gap {r['gap']:.1f})")
+        print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['pick']}  (gap {r['gap']:.1f}){best_text(r)}")
     movers = [r for r in new if r["move_pick"]]
     print(f"{len(movers)} with a predicted line move of 1+ points.")
     for r in sorted(movers, key=lambda r: r["tipoff"]):
         tip = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York")
         print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['move_pick']}  "
-              f"(expected move {abs(r['predicted_move']):.1f})")
+              f"(expected move {abs(r['predicted_move']):.1f}){best_text(r)}")
     for r in new:
         if r["check_line"]:
             print(f"  CHECK LINE: {r['away']} at {r['home']}, home spread {-r['line']:+g}, "
