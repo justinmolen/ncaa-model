@@ -3,6 +3,9 @@
     python src/07_poll_odds.py      # fresh prices
     python src/22_line_shop.py      # no API calls
 
+"MODEL AGREES" marks a side our logged model number also likes by 2+ points.
+In backtests of opening lines that combination did better than the line gap alone.
+
 Optional: list absent players in data/injuries.csv with the header team,player
 """
 import argparse
@@ -46,9 +49,22 @@ def outs(team, shares):
     return out
 
 
+def model_margins():
+    """(date, home key, away key) -> our home margin, from the picks log."""
+    if not picks.LOG.exists():
+        return {}
+    out = {}
+    for r in pd.read_csv(picks.LOG).itertuples():
+        day = pd.Timestamp(r.tipoff).tz_convert("America/New_York").date()
+        home, away = picks.team_key(r.home), picks.team_key(r.away)
+        out[day, home, away] = r.model_margin
+        out[day, away, home] = -r.model_margin  # neutral sites can be listed either way
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--min-edge", type=float, default=1.0, help="points better than the median book")
+    p.add_argument("--min-edge", type=float, default=1.5, help="points better than the median book")
     p.add_argument("--now", help="pretend this is the current time (testing)")
     args = p.parse_args()
     now = pd.Timestamp(args.now, tz="UTC") if args.now else pd.Timestamp.now(tz="UTC")
@@ -65,17 +81,26 @@ def main():
             return
     known = {picks.team_key(g[k]) for g in bt.load(picks.SEASON, "games") for k in ("homeTeam", "awayTeam")}
     shares = player_shares()
-    found = 0
+    models = model_margins()
+    found = agreed = 0
     for _, event in odds.sort_values("tip").groupby("event_id", sort=False):
         first = event.iloc[0]
         lines = []
+        home, away = (picks.odds_team(n, known) for n in (first.home_team, first.away_team))
+        model = models.get((first.tip.tz_convert("America/New_York").date(), home, away))
         for team, rows in event.groupby("outcome_name"):
             if rows.bookmaker.nunique() < 4:  # too few books to call a consensus
                 continue
             middle = rows.point.median()
             for r in rows[(rows.point - middle >= args.min_edge) & (rows.price >= -120)].itertuples():
+                tag = ""
+                if model is None:
+                    tag = "  (no model number)"
+                elif r.point + (model if team == first.home_team else -model) >= 2:
+                    tag = "  << MODEL AGREES"
+                    agreed += 1
                 lines.append(f"  {team} {r.point:+g} ({int(r.price):+d}) at {r.bookmaker}; "
-                             f"market {middle:+g}")
+                             f"market {middle:+g}{tag}")
         notes = []
         for name in (first.away_team, first.home_team):
             notes += [f"  {n}" for n in outs(picks.odds_team(name, known), shares)]
@@ -84,8 +109,8 @@ def main():
             tip = first.tip.tz_convert("America/New_York")
             print(f"\n{tip:%a %I:%M %p}  {first.away_team} at {first.home_team}")
             print("\n".join(lines + notes))
-    print(f"\n{found} games with a book {args.min_edge:g}+ points better than the market "
-          f"(prices seen {(now - odds.seen.max()).total_seconds() / 3600:.1f}h ago).")
+    print(f"\n{found} games with a book {args.min_edge:g}+ points better than the market; "
+          f"{agreed} lines the model also likes (prices seen {(now - odds.seen.max()).total_seconds() / 3600:.1f}h ago).")
 
 
 if __name__ == "__main__":
