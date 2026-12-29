@@ -31,6 +31,12 @@ def median(values):
     return float(np.median(values)) if values else np.nan
 
 
+def bad_quote(x):
+    """True when the spread and moneyline name different favorites."""
+    h, a, sp = x.get("homeMoneyline"), x.get("awayMoneyline"), x.get("spread")
+    return bool(h and a and sp is not None and abs(sp) >= 4 and (h < a) != (sp < 0))
+
+
 def season_frame(season):
     box = {}
     for r in load(season, "games_teams"):
@@ -40,7 +46,7 @@ def season_frame(season):
             box[r["gameId"]] = (poss, poss * 40 / mins)
     lines = {}
     for r in load(season, "lines"):
-        ls = r.get("lines") or []
+        ls = [x for x in r.get("lines") or [] if not bad_quote(x)]
         lines[r["gameId"]] = [median(x.get(k) for x in ls) for k in
                               ("spread", "spreadOpen", "overUnder", "overUnderOpen")]
     rows = {}
@@ -154,6 +160,8 @@ def report(df, label):
               f"{slope:+.3f} +/- {1.96*se:.3f}")
         for col, tag in ((line, "vs line"), (opening, "vs open")):
             o = d.dropna(subset=[col])
+            if name == "SPREAD":  # 10+ point gaps are often bad lines
+                o = o[(o[mod] - o[col]).abs() < 10]
             if len(o) < 200:
                 continue
             for t in (0, 3, 6):

@@ -24,8 +24,7 @@ def same_book_lines(season):
         quoted = {x["provider"]: x for x in r.get("lines") or []}
         for book in BOOKS:
             x = quoted.get(book, {})
-            h, a, sp = x.get("homeMoneyline"), x.get("awayMoneyline"), x.get("spread")
-            if h and a and sp is not None and abs(sp) >= 4 and (h < a) != (sp < 0):
+            if bt.bad_quote(x):
                 continue  # spread and moneyline disagree on the favorite
             if x.get("spread") is not None and x.get("spreadOpen") is not None:
                 move = x["spreadOpen"] - x["spread"]
