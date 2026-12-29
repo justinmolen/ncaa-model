@@ -11,6 +11,8 @@ import gzip
 import importlib
 import json
 import os
+import re
+import unicodedata
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,6 +25,75 @@ bt = importlib.import_module("16_backtest_pit")
 pre = importlib.import_module("18_backtest_preseason")
 SEASON, THRESHOLD, PENALTY = 2027, 6.0, 8
 LOG = Path("data/picks_log.csv")
+TORVIK_URL = f"https://barttorvik.com/{SEASON}_super_sked.json"
+TORVIK_FILE = Path(f"data/raw/{SEASON}_super_sked.json")
+# Torvik spelling -> CollegeBasketballData spelling, after normalising
+ALIASES = {
+    "american": "americanuniversity",
+    "appalachianstate": "appstate",
+    "calbaptist": "californiabaptist",
+    "calstbakersfield": "calstatebakersfield",
+    "calstfullerton": "calstatefullerton",
+    "calstnorthridge": "calstatenorthridge",
+    "fiu": "floridainternational",
+    "gramblingstate": "grambling",
+    "iuindy": "iuindianapolis",
+    "umkc": "kansascity",
+    "liu": "longislanduniversity",
+    "liubrooklyn": "longislanduniversity",
+    "loyolamd": "loyolamaryland",
+    "mcneesestate": "mcneese",
+    "miamifl": "miami",
+    "nichollsstate": "nicholls",
+    "mississippi": "olemiss",
+    "nebraskaomaha": "omaha",
+    "penn": "pennsylvania",
+    "queens": "queensuniversity",
+    "samhoustonstate": "samhouston",
+    "sanjosestate": "sanjosstate",
+    "seattle": "seattleu",
+    "southeasternlouisiana": "selouisiana",
+    "uscupstate": "southcarolinaupstate",
+    "stthomas": "stthomasminnesota",
+    "texasamcorpuschris": "texasamcorpuschristi",
+    "albany": "ualbany",
+    "connecticut": "uconn",
+    "illinoischicago": "uic",
+    "louisianamonroe": "ulmonroe",
+    "tennesseemartin": "utmartin",
+}
+
+
+def team_key(name):
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"\bst\.$", "state", s)
+    s = re.sub(r"[^a-z0-9]", "", s)
+    return ALIASES.get(s, s)
+
+
+def torvik(offline):
+    """Torvik's projected home margin, keyed by (date, home, away) in both orders."""
+    if not offline:
+        try:
+            resp = requests.get(TORVIK_URL, timeout=60)
+            resp.raise_for_status()
+            resp.json()  # reject a browser-check page before overwriting
+            TORVIK_FILE.write_bytes(resp.content)
+        except (requests.RequestException, ValueError) as err:
+            print(f"Torvik download failed, continuing without it: {err}")
+            return {}
+    if not TORVIK_FILE.exists():
+        return {}
+    out = {}
+    for r in json.loads(TORVIK_FILE.read_text(encoding="utf-8")):
+        try:
+            day = pd.to_datetime(r[1], format="%m/%d/%y").date()
+            margin = float(r[13]) - float(r[19])  # team in column 8 minus column 14
+        except (ValueError, TypeError):
+            continue
+        a, b = team_key(str(r[8])), team_key(str(r[14]))
+        out[day, a, b], out[day, b, a] = margin, -margin
+    return out
 
 
 def refresh(now):
@@ -115,9 +186,12 @@ def main():
         refresh(now)
 
     cols = ["logged_at", "game_id", "tipoff", "away", "home", "model_margin", "line", "open_line",
-            "gap", "pick_side", "pick", "qualifies", "closing_line", "moved_toward_pick", "result"]
+            "gap", "pick_side", "pick", "qualifies", "closing_line", "moved_toward_pick", "result",
+            "torvik_margin"]
     log = pd.read_csv(LOG) if LOG.exists() else pd.DataFrame(columns=cols)
+    log = log.reindex(columns=cols)
     log["result"] = log["result"].astype(object)
+    second = torvik(args.offline)
 
     nxt = upcoming(now)
     new = []
@@ -135,6 +209,20 @@ def main():
                 qualifies=abs(r.model - r.line) >= THRESHOLD))
     if new:
         log = pd.concat([log, pd.DataFrame(new, columns=cols)], ignore_index=True)
+    # record Torvik's projection once, only while the game is still ahead
+    matched = waiting = 0
+    for i, r in log.iterrows():
+        tip = pd.Timestamp(r.tipoff)
+        if tip <= now or pd.notna(r.torvik_margin):
+            continue
+        day = tip.tz_convert("America/New_York").date()
+        value = second.get((day, team_key(r.home), team_key(r.away)))
+        waiting += 1
+        if value is not None:
+            log.loc[i, "torvik_margin"] = round(value, 2)
+            matched += 1
+    if waiting:
+        print(f"Torvik projection added to {matched} of {waiting} upcoming games.")
     log = grade(log)
     log.to_csv(LOG, index=False)
 
