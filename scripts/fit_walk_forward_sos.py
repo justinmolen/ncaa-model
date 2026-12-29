@@ -88,8 +88,8 @@ def solve_sos_ratings(
     """Iterative ridge-regularized SOS deconvolution strictly on `history`.
 
     Model for game (t1, t2):
-      t1_oe ~ lg_oe + (oe[t1] - lg_oe) - (de[t2] - lg_de)
-      t1_de ~ lg_de + (de[t1] - lg_de) - (oe[t2] - lg_oe)
+      t1_oe ~ lg_oe + (oe[t1] - lg_oe) + (de[t2] - lg_de)
+      t1_de ~ lg_de + (de[t1] - lg_de) + (oe[t2] - lg_oe)
     """
     if not history:
         return {}, 106.0, 106.0
@@ -116,16 +116,16 @@ def solve_sos_ratings(
 
         for g in history:
             # Team 1 offense vs Team 2 defense; Team 1 defense vs Team 2 offense
-            obs_oe1 = g.t1_oe + (de[g.team2] - lg_de)
-            obs_de1 = g.t1_de + (oe[g.team2] - lg_oe)
+            obs_oe1 = g.t1_oe - (de[g.team2] - lg_de)
+            obs_de1 = g.t1_de - (oe[g.team2] - lg_oe)
             oe_num[g.team1] += obs_oe1
             oe_den[g.team1] += 1.0
             de_num[g.team1] += obs_de1
             de_den[g.team1] += 1.0
 
             # Team 2 offense vs Team 1 defense; Team 2 defense vs Team 1 offense
-            obs_oe2 = g.t2_oe + (de[g.team1] - lg_de)
-            obs_de2 = g.t2_de + (oe[g.team1] - lg_oe)
+            obs_oe2 = g.t2_oe - (de[g.team1] - lg_de)
+            obs_de2 = g.t2_de - (oe[g.team1] - lg_oe)
             oe_num[g.team2] += obs_oe2
             oe_den[g.team2] += 1.0
             de_num[g.team2] += obs_de2
@@ -165,28 +165,22 @@ def fit_sos_params(
     dates = sorted(by_date)
     split_idx = max(1, int(len(dates) * 0.6))
 
-    # Build one-pass eval set from second 40% of history dates using ratings from first 60%+
-    eval_rows: list[tuple[GameRow, dict[str, tuple[float, float]], float, float]] = []
-    for i in range(split_idx, len(dates)):
-        prefix = [g for d in dates[:i] for g in by_date[d]]
-        if len(prefix) < 150:
-            continue
-        # Cache base ratings at k=12 for candidate evaluation
-        ratings_base, lg_oe, lg_de = solve_sos_ratings(prefix, k_ridge=12.0, n_iter=8)
-        for g in by_date[dates[i]]:
-            eval_rows.append((g, ratings_base, lg_oe, lg_de))
+    # Score games from the last 40% of history dates
+    eval_dates = [d for i, d in enumerate(dates) if i >= split_idx
+                  and sum(len(by_date[x]) for x in dates[:i]) >= 150]
+    eval_games = [g for d in eval_dates for g in by_date[d]]
 
-    if len(eval_rows) < 50:
+    if len(eval_games) < 50:
         return 12.0, 4.0, 12.5
 
-    margins = np.array([r[0].actual_margin for r in eval_rows], dtype=float)
-    hca_signs = np.array([hca_sign_for_team1(r[0].context) for r in eval_rows], dtype=float)
+    margins = np.array([g.actual_margin for g in eval_games], dtype=float)
+    hca_signs = np.array([hca_sign_for_team1(g.context) for g in eval_games], dtype=float)
     tempos = np.array(
         [
-            0.5 * (r[0].t1_tempo + r[0].t2_tempo) / 100.0
-            if (r[0].t1_tempo and r[0].t2_tempo and r[0].t1_tempo > 0 and r[0].t2_tempo > 0)
+            0.5 * (g.t1_tempo + g.t2_tempo) / 100.0
+            if (g.t1_tempo and g.t2_tempo and g.t1_tempo > 0 and g.t2_tempo > 0)
             else 0.68
-            for r in eval_rows
+            for g in eval_games
         ],
         dtype=float,
     )
@@ -195,13 +189,15 @@ def fit_sos_params(
     best_k, best_hca, best_sigma = 12.0, 4.0, 12.0
 
     for k in k_grid:
-        # Re-solve at each candidate k on final prefix for rating-shrinkage sensitivity
-        ratings_k, lg_oe, lg_de = solve_sos_ratings(history, k_ridge=k, n_iter=10)
+        # Rate teams only from games before each scored date
         diffs = []
-        for g, _, _, _ in eval_rows:
-            oe1, de1 = ratings_k.get(g.team1, (lg_oe, lg_de))
-            oe2, de2 = ratings_k.get(g.team2, (lg_oe, lg_de))
-            diffs.append((oe1 - de1) - (oe2 - de2))
+        for d in eval_dates:
+            prefix = [g for x in dates if x < d for g in by_date[x]]
+            ratings, lg_oe, lg_de = solve_sos_ratings(prefix, k_ridge=k, n_iter=10)
+            for g in by_date[d]:
+                oe1, de1 = ratings.get(g.team1, (lg_oe, lg_de))
+                oe2, de2 = ratings.get(g.team2, (lg_oe, lg_de))
+                diffs.append((oe1 - de1) - (oe2 - de2))
         base_diff = tempos * np.array(diffs, dtype=float)
 
         for hca in hca_grid:
