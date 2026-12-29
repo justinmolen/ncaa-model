@@ -2,14 +2,16 @@
 
 College basketball ratings, backtests and a daily paper-pick log.
 
-**No betting edge has been shown.** Treat picks as paper trades until the log says otherwise.
+**No betting edge is proven yet.** Totals line movement looked promising in backtests.
+Treat every pick as a paper trade until the log says otherwise.
 
 ## Daily use
 ```bash
 python src/19_daily_picks.py    # log new picks and grade finished games
 ```
-Writes `data/picks_log.csv` (not in git, so back it up). The rule under test is a 6+ point
-gap between model and spread. Torvik's projection is recorded beside each pick, not blended.
+Writes `data/picks_log.csv` (not in git, so back it up). Rules under test: a 6+ point gap
+between model and spread; a spread predicted to move 0.75+; a total predicted to move 1.5+.
+`pip install scikit-learn` is needed for the full movement model. Torvik's projection is recorded beside each pick, not blended.
 
 Needs `CBBD_API_KEY` in `.env` and these downloads:
 ```bash
@@ -23,11 +25,16 @@ python src/17_pull_rosters.py
 | `src/16_backtest_pit.py` | Ratings against spreads and totals |
 | `src/18_backtest_preseason.py` | Roster-based preseason ratings |
 | `src/20_backtest_moneyline.py` | Positive-EV moneyline bets |
+| `src/21_backtest_line_movement.py` | First spread movement model |
+| `src/24_backtest_absences.py` | Effect of missing regulars |
+| `src/26_line_model.py` | Current ratings, spread and total movement |
 
 Run with `PYTHONPATH=src`.
 
 ## Other tools
 - `src/07_poll_odds.py`: saves odds snapshots.
+- `src/22_line_shop.py`: books offering a better spread than the market.
+- `src/23_pull_players.py`: player box scores.
 - `src/01_pull_torvik_hist.py`, `src/06_save_d1_baseline.py`, `scripts/`: Torvik-based
   walk-forward work. Its historical ratings appear to include later results, so its
   error figures are optimistic.

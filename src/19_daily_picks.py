@@ -4,7 +4,8 @@
 
 Needs the data from 15_pull_cbbd.py and 17_pull_rosters.py.
 Each game is logged once, the first time it has a line, and never revised.
-The rule under test: model and line differ by 6+ points. Paper only.
+Three rules under test, all on paper: model and spread differ by 6+ points, the
+spread is predicted to move 0.75+, or the total is predicted to move 1.5+.
 """
 import argparse
 import gzip
@@ -23,9 +24,10 @@ import requests
 from dotenv import load_dotenv
 
 bt = importlib.import_module("16_backtest_pit")
+lm = importlib.import_module("26_line_model")
 pre = importlib.import_module("18_backtest_preseason")
 mv = importlib.import_module("21_backtest_line_movement")
-SEASON, THRESHOLD, PENALTY = 2027, 6.0, 8
+SEASON, THRESHOLD, MOVE, TOTAL_MOVE = 2027, 6.0, 0.75, 1.5
 LOG = Path("data/picks_log.csv")
 TORVIK_URL = f"https://barttorvik.com/{SEASON}_super_sked.json"
 TORVIK_FILE = Path(f"data/raw/{SEASON}_super_sked.json")
@@ -114,14 +116,15 @@ def odds_team(name, known):
 
 
 def best_prices(now, known):
-    """Best saved spread per team, from each book's latest poll before now."""
+    """Best saved spread and total per side, from each book's latest poll before now."""
     if not ODDS_DB.exists():
         return {}
     with sqlite3.connect(ODDS_DB) as conn:
         try:
             odds = pd.read_sql(
                 "select captured_at, event_id, commence_time, home_team, away_team, bookmaker, "
-                "outcome_name, point, price from odds_snapshots where market = 'spreads'", conn)
+                "outcome_name, market, point, price from odds_snapshots "
+                "where market in ('spreads', 'totals')", conn)
         except pd.errors.DatabaseError:
             return {}
     if odds.empty:
@@ -129,7 +132,7 @@ def best_prices(now, known):
     odds["seen"] = pd.to_datetime(odds.captured_at, utc=True, format="ISO8601")
     odds["tip"] = pd.to_datetime(odds.commence_time, utc=True)
     odds = odds[(odds.seen <= now) & (odds.tip > now) & (now - odds.seen <= timedelta(hours=24))]
-    odds = odds.sort_values("seen").groupby(["event_id", "bookmaker", "outcome_name"]).tail(1)
+    odds = odds.sort_values("seen").groupby(["event_id", "bookmaker", "market", "outcome_name"]).tail(1)
     out = {}
     for _, event in odds.groupby("event_id"):
         first = event.iloc[0]
@@ -138,8 +141,13 @@ def best_prices(now, known):
             continue
         day = first.tip.tz_convert("America/New_York").date()
         for name, rows in event.groupby("outcome_name"):
-            side = "home" if name == first.home_team else "away"
-            top = rows.sort_values(["point", "price"]).iloc[-1]  # most points, then best price
+            if name in ("Over", "Under"):
+                side = name.lower()
+            else:
+                side = "home" if name == first.home_team else "away"
+            # most points (fewest for an over), then best price
+            rows = rows.assign(value=-rows.point if side == "over" else rows.point)
+            top = rows.sort_values(["value", "price"]).iloc[-1]
             out[day, home, away, side] = (float(top.point), int(top.price), top.bookmaker, top.seen)
     return out
 
@@ -192,62 +200,24 @@ def upcoming(now):
             home_name=g["homeTeam"], away_name=g["awayTeam"],
             site=0 if g["neutralSite"] else 1, hp=np.nan, ap=np.nan, poss=np.nan, pace=np.nan,
             line=-spread, open=-bt.median(x.get("spreadOpen") for x in ls),
+            total=bt.median(x.get("overUnder") for x in ls),
             conflict=len(ls) < len(quotes)))
     return pd.DataFrame(rows)
-
-
-def predict(now, nxt):
-    """Ratings from games that started before now, then predictions for nxt."""
-    frames = {s: bt.season_frame(s) for s in (2024, 2025, 2026, SEASON)}
-    _, end24 = bt.run_season(frames[2024], None, 4, pre.HALF_LIFE, pre.CARRY)
-    _, end25 = bt.run_season(frames[2025], end24, 4, pre.HALF_LIFE, pre.CARRY)
-    feats = {s: pre.features(s) for s in (2025, 2026, SEASON)}
-    coefs = pre.fit(end24, end25, feats[2025])
-    end, past = end24, {}
-    for s in (2025, 2026):
-        past[s], end = bt.run_season(frames[s], pre.roster_prior(end, feats[s], coefs),
-                                     PENALTY, pre.HALF_LIFE, 1.0)
-    cur = frames[SEASON]
-    started = {g["id"] for g in bt.load(SEASON, "games") if pd.Timestamp(g["startDate"]) < now}
-    cur = cur[cur.id.isin(started)]
-    teams = set(cur.home) | set(cur.away) | set(end[0])
-    nxt = nxt[nxt.home.isin(teams) & nxt.away.isin(teams)]
-    both = pd.concat([cur, nxt]).sort_values(["day", "id"])
-    preds, _ = bt.run_season(both, pre.roster_prior(end, feats[SEASON], coefs),
-                             PENALTY, pre.HALF_LIFE, 1.0)
-    return add_movement(nxt.merge(preds, on="id"), frames, past[2026], cur)
-
-
-def with_lines(frame, season):
-    lines = mv.same_book_lines(season)
-    d = frame[frame.id.isin(lines)].copy()
-    d["opening"] = [lines[i][0] for i in d.id]
-    d["closing"] = [lines[i][1] for i in d.id]
-    return d
-
-
-def add_movement(nxt, frames, preds26, cur):
-    """Predicted closing line, fitted on 2025-26 as in 21_backtest_line_movement."""
-    train = with_lines(frames[2026].merge(preds26, on="id"), 2026)
-    train = mv.add_history(train[(train.model - train.opening).abs() < mv.MAX_GAP].copy())
-    weights = np.linalg.lstsq(mv.design(train, "full"),
-                              (train.closing - train.opening).to_numpy(), rcond=None)[0]
-    # team history from this season's finished games, then the upcoming ones
-    done = with_lines(cur, SEASON)
-    ahead = nxt.assign(opening=nxt.line, closing=nxt.line, hp=0, ap=0)
-    hist = mv.add_history(pd.concat([done, ahead]).sort_values(["day", "id"]))
-    hist = hist.set_index("id").loc[nxt.id].reset_index()
-    nxt = nxt.reset_index(drop=True)
-    nxt["predicted_move"] = mv.design(hist.assign(model=nxt.model, opening=nxt.line), "full") @ weights
-    return nxt
 
 
 def grade(log):
     done = bt.season_frame(SEASON).set_index("id")
     for i, r in log.iterrows():
-        if r.game_id not in done.index or pd.notna(r.result):
+        if r.game_id not in done.index:
             continue
         g = done.loc[r.game_id]
+        if str(r.total_pick).startswith(("Over", "Under")) and pd.isna(r.total_result):
+            way = 1 if r.total_pick.startswith("Over") else -1
+            margin = way * ((g.hp + g.ap) - r.total_line)
+            log.loc[i, "total_result"] = "win" if margin > 0 else "loss" if margin < 0 else "push"
+            log.loc[i, "total_closing"] = g.total
+        if pd.notna(r.result):
+            continue
         side = 1 if r.pick_side == "home" else -1
         margin = side * ((g.hp - g.ap) - r.line)
         log.loc[i, "result"] = "win" if margin > 0 else "loss" if margin < 0 else "push"
@@ -256,8 +226,23 @@ def grade(log):
     return log
 
 
+def total_fields(r, game, prices):
+    """Total columns for one upcoming game."""
+    out = dict(total_line=r.total, model_total=round(r.model_total, 2), total_pick="",
+               predicted_total_move=round(r.predicted_total_move, 2))
+    move = r.predicted_total_move
+    wild = abs(r.model_total - r.total) >= 15  # usually a bad line
+    if pd.notna(move) and abs(move) >= TOTAL_MOVE and not wild and not r.conflict:
+        side = "over" if move > 0 else "under"
+        out["total_pick"] = f"{side.title()} {r.total:g}"
+        found = prices.get((*game, side))
+        if found:
+            out.update(best_total_line=found[0], best_total_price=found[1], best_total_book=found[2])
+    return out
+
+
 def best_text(r):
-    if "best_book" not in r:
+    if pd.isna(r.get("best_book")):
         return "\n      no saved book price"
     return (f"\n      best: {r['best_line']:+g} ({r['best_price']:+d}) at {r['best_book']}, "
             f"seen {r['best_age_hours']:g}h ago")
@@ -276,45 +261,56 @@ def main():
     cols = ["logged_at", "game_id", "tipoff", "away", "home", "model_margin", "line", "open_line",
             "gap", "pick_side", "pick", "qualifies", "closing_line", "moved_toward_pick", "result",
             "torvik_margin", "predicted_close", "predicted_move", "move_pick", "check_line",
-            "best_line", "best_price", "best_book", "best_age_hours"]
+            "best_line", "best_price", "best_book", "best_age_hours",
+            "total_line", "model_total", "predicted_total_move", "total_pick",
+            "best_total_line", "best_total_price", "best_total_book",
+            "total_closing", "total_result"]
     log = pd.read_csv(LOG) if LOG.exists() else pd.DataFrame(columns=cols)
     log = log.reindex(columns=cols)
-    log["result"] = log["result"].astype(object)
+    for col in ("result", "total_pick", "total_result", "best_total_book"):
+        log[col] = log[col].astype(object)
     second = torvik(args.offline)
 
     nxt = upcoming(now)
-    new = []
-    if len(nxt):
-        nxt = nxt[~nxt.id.isin(set(log.game_id))]
-    if len(nxt):
-        for r in predict(now, nxt).itertuples():
+    new, added = [], []
+    known = {team_key(g[k]) for g in bt.load(SEASON, "games") for k in ("homeTeam", "awayTeam")}
+    prices = best_prices(now, known)
+    logged = dict(zip(log.game_id, log.index))
+    need = [i for i in nxt.id if i not in logged or pd.isna(log.total_line[logged[i]])] if len(nxt) else []
+    if need:
+        # every upcoming game is rated together, since the day's slate is an input
+        ahead = nxt.merge(lm.predict(nxt, now, SEASON), on="id")
+        for r in ahead[ahead.id.isin(need)].itertuples():
+            tip = pd.Timestamp(r.tipoff)
+            game = (tip.tz_convert("America/New_York").date(), team_key(r.home_name), team_key(r.away_name))
+            totals = total_fields(r, game, prices)
+            if r.id in logged:  # logged before totals existed: add them once
+                for col, value in totals.items():
+                    log.loc[logged[r.id], col] = value
+                added.append({**totals, "tipoff": r.tipoff, "away": r.away_name, "home": r.home_name})
+                continue
             side = "home" if r.model > r.line else "away"
             points = -r.line if side == "home" else r.line
             gap = abs(r.model - r.line)
             suspect = bool(r.conflict) or gap >= mv.MAX_GAP
             move = r.predicted_move
-            move_side = (r.home_name, -r.line) if move > 0 else (r.away_name, r.line)
-            new.append(dict(
+            move_side = "home" if move > 0 else "away"
+            move_text = (f"{r.home_name} {-r.line:+g}" if move > 0 else f"{r.away_name} {r.line:+g}")
+            moving = abs(move) >= MOVE and not suspect
+            row = dict(
                 logged_at=now.isoformat(timespec="seconds"), game_id=r.id, tipoff=r.tipoff,
                 away=r.away_name, home=r.home_name, model_margin=round(r.model, 2),
-                line=r.line, open_line=r.open, gap=round(abs(r.model - r.line), 2), pick_side=side,
+                line=r.line, open_line=r.open, gap=round(gap, 2), pick_side=side,
                 pick=f"{r.home_name if side == 'home' else r.away_name} {points:+g}",
                 qualifies=gap >= THRESHOLD and not suspect,
                 predicted_close=round(r.line + move, 2), predicted_move=round(move, 2),
-                move_pick=f"{move_side[0]} {move_side[1]:+g}" if abs(move) >= 1 and not suspect else "",
-                check_line=suspect))
-    known = {team_key(g[k]) for g in bt.load(SEASON, "games") for k in ("homeTeam", "awayTeam")}
-    prices = best_prices(now, known)
-    for r in new:  # best book price for the side we would take
-        day = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York").date()
-        side = r["pick_side"]
-        if r["move_pick"]:
-            side = "home" if r["predicted_move"] > 0 else "away"
-        found = prices.get((day, team_key(r["home"]), team_key(r["away"]), side))
-        if found:
-            point, price, book, seen = found
-            r.update(best_line=point, best_price=price, best_book=book,
-                     best_age_hours=round((now - seen).total_seconds() / 3600, 1))
+                move_pick=move_text if moving else "", check_line=suspect, **totals)
+            found = prices.get((*game, move_side if moving else side))
+            if found:  # best book price for the side we would take
+                point, price, book, seen = found
+                row.update(best_line=point, best_price=price, best_book=book,
+                           best_age_hours=round((now - seen).total_seconds() / 3600, 1))
+            new.append(row)
     if new:
         log = pd.concat([log, pd.DataFrame(new, columns=cols)], ignore_index=True)
     # record Torvik's projection once, only while the game is still ahead
@@ -340,11 +336,20 @@ def main():
         tip = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York")
         print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['pick']}  (gap {r['gap']:.1f}){best_text(r)}")
     movers = [r for r in new if r["move_pick"]]
-    print(f"{len(movers)} with a predicted line move of 1+ points.")
+    print(f"{len(movers)} spreads predicted to move {MOVE:g}+ points.")
     for r in sorted(movers, key=lambda r: r["tipoff"]):
         tip = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York")
         print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['move_pick']}  "
               f"(expected move {abs(r['predicted_move']):.1f}){best_text(r)}")
+    overs = sorted((r for r in new + added if r["total_pick"]), key=lambda r: r["tipoff"])
+    print(f"{len(overs)} totals predicted to move {TOTAL_MOVE:g}+ points.")
+    for r in overs:
+        tip = pd.Timestamp(r["tipoff"]).tz_convert("America/New_York")
+        best = r.get("best_total_book")
+        price = (f"\n      best: {r['best_total_line']:g} ({r['best_total_price']:+d}) at {best}"
+                 if isinstance(best, str) else "\n      no saved book price")
+        print(f"  {tip:%a %I:%M %p}  {r['away']} at {r['home']}: {r['total_pick']}  "
+              f"(expected move {abs(r['predicted_total_move']):.1f}){price}")
     for r in new:
         if r["check_line"]:
             print(f"  CHECK LINE: {r['away']} at {r['home']}, home spread {-r['line']:+g}, "
@@ -354,6 +359,12 @@ def main():
         toward = np.sign(scored.predicted_move.astype(float)) * (
             scored.closing_line.astype(float) - scored.line.astype(float))
         print(f"Move picks so far: {len(scored)}, average CLV {toward.mean():+.2f} pts")
+    done = log[log.total_pick.fillna("").ne("") & log.total_result.notna()]
+    if len(done):
+        way = np.where(done.total_pick.str.startswith("Over"), 1, -1)
+        toward = way * (done.total_closing.astype(float) - done.total_line.astype(float))
+        w, l = (done.total_result == "win").sum(), (done.total_result == "loss").sum()
+        print(f"Total picks so far: {w}-{l}, average CLV {np.nanmean(toward):+.2f} pts")
     graded = log[log.qualifies.astype(str).eq("True") & log.result.notna()]
     w, l = (graded.result == "win").sum(), (graded.result == "loss").sum()
     if w + l:
