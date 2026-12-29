@@ -100,7 +100,7 @@ def fit_params_on_history(
     league_de_sum = 0.0
     league_n = 0
 
-    samples: list[tuple[float, float, int, float, float, int, float, float]] = []
+    samples: list[tuple[float, float, int, float, float, int, float, float, float]] = []
 
     by_date: dict[str, list[GameRow]] = defaultdict(list)
     for g in history:
@@ -118,8 +118,11 @@ def fit_params_on_history(
             de1 = (team_de_sum[g.team1] / n1) if n1 > 0 else lg_de
             oe2 = (team_oe_sum[g.team2] / n2) if n2 > 0 else lg_oe
             de2 = (team_de_sum[g.team2] / n2) if n2 > 0 else lg_de
+            tempo = 0.68
+            if g.t1_tempo and g.t2_tempo and g.t1_tempo > 0 and g.t2_tempo > 0:
+                tempo = 0.5 * (g.t1_tempo + g.t2_tempo) / 100.0
             samples.append(
-                (oe1, de1, n1, oe2, de2, n2, hca_sign_for_team1(g.context), g.actual_margin)
+                (oe1, de1, n1, oe2, de2, n2, hca_sign_for_team1(g.context), g.actual_margin, tempo)
             )
 
         for g in day_games:
@@ -143,6 +146,8 @@ def fit_params_on_history(
     de2_arr = np.array([s[4] for s in eval_samples], dtype=float)
     n2_arr = np.array([s[5] for s in eval_samples], dtype=float)
 
+    tempo_arr = np.array([s[8] for s in eval_samples], dtype=float)
+
     lg_oe_est = float(np.mean(np.concatenate([oe1_arr, oe2_arr])))
     lg_de_est = float(np.mean(np.concatenate([de1_arr, de2_arr])))
 
@@ -159,7 +164,7 @@ def fit_params_on_history(
         s_oe2 = w2 * oe2_arr + (1.0 - w2) * lg_oe_est
         s_de2 = w2 * de2_arr + (1.0 - w2) * lg_de_est
 
-        base_diff = 0.68 * ((s_oe1 - s_de1) - (s_oe2 - s_de2))
+        base_diff = tempo_arr * ((s_oe1 - s_de1) - (s_oe2 - s_de2))
 
         for hca in hca_grid:
             pred = base_diff + hca * hca_signs
