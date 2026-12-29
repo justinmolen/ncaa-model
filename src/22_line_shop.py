@@ -6,6 +6,9 @@
 "MODEL AGREES" marks a side our logged model number also likes by 2+ points.
 In backtests of opening lines that combination did better than the line gap alone.
 
+Lines flagged from fresh prices are saved once per game and side in
+data/line_shop_log.csv, and graded on later runs after the games finish.
+
 Optional: list absent players in data/injuries.csv with the header team,player
 """
 import argparse
@@ -19,6 +22,9 @@ import pandas as pd
 picks = importlib.import_module("19_daily_picks")
 bt = picks.bt
 INJURIES = Path("data/injuries.csv")
+LOG = Path("data/line_shop_log.csv")
+COLS = ["logged_at", "tipoff", "away", "home", "side", "team", "point", "price", "book", "market",
+        "model_agrees", "closing_point", "clv", "result"]
 
 
 def player_shares():
@@ -62,12 +68,56 @@ def model_margins():
     return out
 
 
+def game_key(tip, home, away):
+    return pd.Timestamp(tip).tz_convert("America/New_York").date(), picks.team_key(home), picks.team_key(away)
+
+
+def read_log():
+    log = pd.read_csv(LOG) if LOG.exists() else pd.DataFrame(columns=COLS)
+    return log.astype({"result": object, "model_agrees": object})
+
+
+def grade(log):
+    """Fill in results and closing lines from the downloaded games (no API calls)."""
+    games = {}
+    for g in picks.bt.load(picks.SEASON, "games"):
+        games[g["id"]] = g
+    lines = {r["gameId"]: r for r in picks.bt.load(picks.SEASON, "lines")}
+    finished = {game_key(g["startDate"], g["homeTeam"], g["awayTeam"]): g
+                for g in games.values() if g.get("status") == "final"}
+    for i, r in log[log.result.isna()].iterrows():
+        day, home, away = game_key(r.tipoff, r.home, r.away)
+        g, flipped = finished.get((day, home, away)), False
+        if g is None:  # neutral sites can be listed either way round
+            g, flipped = finished.get((day, away, home)), True
+        if g is None:
+            continue
+        sign = 1 if (r.side == "home") != flipped else -1  # +1: our team is CBBD's home team
+        margin = sign * (g["homePoints"] - g["awayPoints"]) + r.point
+        log.loc[i, "result"] = "win" if margin > 0 else "loss" if margin < 0 else "push"
+        quotes = [x["spread"] for x in lines.get(g["id"], {}).get("lines") or []
+                  if x.get("spread") is not None and not picks.bt.bad_quote(x)]
+        if quotes:
+            closing = sign * picks.bt.median(quotes)
+            log.loc[i, "closing_point"], log.loc[i, "clv"] = closing, r.point - closing
+    return log
+
+
+def summary(log):
+    for label, value in (("model agrees", True), ("model does not", False)):
+        d = log[log.result.notna() & (log.model_agrees.astype(str) == str(value))]
+        if len(d):
+            w, l = (d.result == "win").sum(), (d.result == "loss").sum()
+            print(f"Line shop record, {label}: {w}-{l}, average CLV {d.clv.astype(float).mean():+.2f} pts")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--min-edge", type=float, default=1.5, help="points better than the median book")
     p.add_argument("--now", help="pretend this is the current time (testing)")
     args = p.parse_args()
     now = pd.Timestamp(args.now, tz="UTC") if args.now else pd.Timestamp.now(tz="UTC")
+    log = grade(read_log())
     with sqlite3.connect(picks.ODDS_DB) as conn:
         odds = pd.read_sql("select captured_at, event_id, commence_time, home_team, away_team, "
                            "bookmaker, outcome_name, point, price from odds_snapshots "
@@ -78,7 +128,11 @@ def main():
     if odds.empty or now - odds.seen.max() > timedelta(hours=2):
         print("Prices are missing or over 2 hours old. Run src/07_poll_odds.py first.")
         if odds.empty:
+            summary(log)
             return
+    fresh = now - odds.seen.max() <= timedelta(hours=2)
+    seen = {(game_key(r.tipoff, r.home, r.away), r.side) for r in log.itertuples()}
+    new = []
     known = {picks.team_key(g[k]) for g in bt.load(picks.SEASON, "games") for k in ("homeTeam", "awayTeam")}
     shares = player_shares()
     models = model_margins()
@@ -94,9 +148,20 @@ def main():
             middle = rows.point.median()
             for r in rows[(rows.point - middle >= args.min_edge) & (rows.price >= -120)].itertuples():
                 tag = ""
+                side = "home" if team == first.home_team else "away"
+                agrees = None
+                if model is not None:
+                    agrees = bool(r.point + (model if side == "home" else -model) >= 2)
+                key = game_key(first.tip, home, away), side
+                if fresh and r.point - middle >= 1.5 and key not in seen:
+                    seen.add(key)
+                    new.append(dict(logged_at=now.isoformat(timespec="seconds"),
+                                    tipoff=first.tip.isoformat(), away=away, home=home, side=side,
+                                    team=team, point=r.point, price=int(r.price), book=r.bookmaker,
+                                    market=middle, model_agrees=agrees))
                 if model is None:
                     tag = "  (no model number)"
-                elif r.point + (model if team == first.home_team else -model) >= 2:
+                elif agrees:
                     tag = "  << MODEL AGREES"
                     agreed += 1
                 lines.append(f"  {team} {r.point:+g} ({int(r.price):+d}) at {r.bookmaker}; "
@@ -111,6 +176,14 @@ def main():
             print("\n".join(lines + notes))
     print(f"\n{found} games with a book {args.min_edge:g}+ points better than the market; "
           f"{agreed} lines the model also likes (prices seen {(now - odds.seen.max()).total_seconds() / 3600:.1f}h ago).")
+
+    if new:
+        log = pd.concat([log, pd.DataFrame(new, columns=COLS)], ignore_index=True)
+    if len(log):
+        LOG.parent.mkdir(exist_ok=True)
+        log.to_csv(LOG, index=False)
+        print(f"{len(new)} new lines saved to {LOG}.")
+    summary(log)
 
 
 if __name__ == "__main__":
