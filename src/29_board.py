@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 picks = importlib.import_module("19_daily_picks")
+mine = importlib.import_module("30_my_bets")
 OUT = Path("data/board.html")
 BOOKS_NOTE = "LowVig and Bovada are offshore books."
 
@@ -206,6 +207,16 @@ def guide(key, live):
             + f"<p class=text><b>Your paper record so far:</b> {live[key]}</p>")
 
 
+def my_bets():
+    bets = mine.read()
+    if not len(bets):
+        return ""
+    bets = mine.grade(bets)
+    head = ["#", "Date", "Game", "Bet", "Price", "Result", "CLV"]
+    return (f"<h2>My bets</h2><p>{html.escape(mine.summary(bets))}</p>"
+            + table(head, mine.rows(bets), mark=False))
+
+
 def page(d, now):
     parts = [f"""<!doctype html><meta charset=utf-8><title>Model board</title>
 <meta name=viewport content="width=device-width,initial-scale=1"><style>
@@ -218,8 +229,9 @@ Green rows meet the rule. Nothing here is a proven edge. {BOOKS_NOTE}</p>
 <p class=text>You need to win 52.4% at -110 to break even. CLV is how many points the line moved your
 way after you took it. Backtest figures were recorded on Dec 29-30 and do not update; your paper
 record does.</p>"""]
+    parts.append(my_bets())
     if not len(d):
-        return parts[0] + "<p>No upcoming games with lines in the downloaded data.</p>"
+        return "".join(parts) + "<p>No upcoming games with lines in the downloaded data.</p>"
     live = live_records()
     parts += ["<h2>1. Totals</h2>" + guide("t", live) +
               "<p>Closeness 100% = line predicted to move 1.5+ and our total 2+ the same way.</p>",
