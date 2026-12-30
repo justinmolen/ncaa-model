@@ -108,7 +108,9 @@ def summary(log):
         d = log[log.result.notna() & (log.model_agrees.astype(str) == str(value))]
         if len(d):
             w, l = (d.result == "win").sum(), (d.result == "loss").sum()
-            print(f"Line shop record, {label}: {w}-{l}, average CLV {d.clv.astype(float).mean():+.2f} pts")
+            clv = d.clv.astype(float).dropna()
+            close = f", average CLV {clv.mean():+.2f} pts" if len(clv) else ""
+            print(f"Line shop record, {label}: {w}-{l}{close}")
 
 
 def main():
