@@ -115,9 +115,9 @@ def board(now):
     return pd.DataFrame(rows)
 
 
-def table(head, rows):
+def table(head, rows, mark=True):
     cells = lambda tag, r: "".join(f"<{tag}>{html.escape(str(v))}</{tag}>" for v in r)
-    body = "".join(f"<tr class='{'hit' if 'PICK' in str(r) or 'MEETS' in str(r) else ''}'>"
+    body = "".join(f"<tr class='{'hit' if mark and ('PICK' in str(r) or 'MEETS' in str(r)) else ''}'>"
                    f"{cells('td', r)}</tr>" for r in rows)
     return f"<div class=scroll><table><tr>{cells('th', head)}</tr>{body}</table></div>"
 
@@ -136,26 +136,104 @@ def fmt(v, sign=False):
     return "-" if pd.isna(v) else f"{v:+.1f}" if sign else f"{v:.1f}"
 
 
+SEASONS = ["2025-26", "2026-27 (to late Dec)"]
+# (what it is, how to read it, trend, table heading, backtest rows)
+GUIDE = {
+    "t": ("A bet on whether the combined score goes over or under. We predict which way that number "
+          "will move before tip-off, and take it before it does.",
+          "Predicted move: + means we expect the number to rise (take the over), - to fall (under). "
+          "Our total: the combined score our ratings project.",
+          "Best lead so far. Picks where our total agrees won more often; when our total is about the "
+          "same as the line, they were near a coin flip. Testing assumed the opening number.",
+          ["Totals predicted to move 1.5+", "Jan-Apr 2026", "Nov-Dec 2026"],
+          [["All", "621-547 (53.2%)", "164-125 (56.7%), CLV +2.2"],
+           ["Our total agrees by 2+", "321-240 (57.2%)", "97-63 (60.6%)"],
+           ["Our total within 2", "267-281 (48.7%)", "65-59 (52.4%)"]]),
+    "s": ("One book's spread is noticeably better for you than what most books show.",
+          "Better than market: extra points you get. Model likes by: how far our number favors that "
+          "side at that price; negative means we disagree.",
+          "A better number helped, but mostly when the model also liked that side. Tested on opening "
+          "lines; a gap may vanish before you can bet it.",
+          ["Off the market by 1.5+", *SEASONS],
+          [["Model likes it too", "58.0%", "55.0%"], ["Model does not", "51.4%", "52.8%"]]),
+    "w": ("Games where the favorite is laid 8 to 20 points and our spread is 3 or more away.",
+          "Side: the team our model prefers. Model vs line: size of the disagreement in points.",
+          "Above break-even at opening lines in both seasons, but not at closing lines this season. "
+          "Found by slicing results after the fact, so treat it as a watch list.",
+          ["Model 3+ off, spread 8 to 20", *SEASONS],
+          [["At the opening line", "136-104 (56.7%)", "93-74 (55.7%)"],
+           ["At the closing line", "56.0%", "49.0%"]]),
+    "m": ("Spreads we expect to move before tip-off.",
+          "Side: the team to take before the line moves. Predicted move: expected size in points.",
+          "The line usually moved our way, but that barely turned into wins. Agreement with the model "
+          "did not help (47.7% this season). Not one to bet.",
+          ["Predicted to move 0.75+", "2026-27 (to late Dec)"],
+          [["All", "105-94 (52.8%), CLV +1.3"], ["Model agrees by 2+", "42-46 (47.7%)"]]),
+}
+
+
+def live_records():
+    """Win-loss of each group on the games actually logged this season."""
+    def count(results):
+        w, l = (results == "win").sum(), (results == "loss").sum()
+        return f"{w}-{l} ({w / (w + l):.1%})" if w + l else "no graded picks yet"
+
+    out = dict.fromkeys(GUIDE, "no graded picks yet")
+    if picks.LOG.exists():
+        log = pd.read_csv(picks.LOG)
+        if "total_result" in log:
+            out["t"] = count(log.total_result[log.total_pick.notna()])
+        gap = (log.model_margin - log.line).abs()
+        out["w"] = count(log.result[log.line.abs().between(8, 20) & (gap >= 3) & (gap < 10)])
+        finals = picks.bt.season_frame(picks.SEASON).set_index("id")
+        movers = log[log.move_pick.notna() & log.game_id.isin(finals.index)]
+        if len(movers):
+            margin = finals.hp.loc[movers.game_id].to_numpy() - finals.ap.loc[movers.game_id].to_numpy()
+            value = np.sign(movers.predicted_move.to_numpy()) * (margin - movers.line.to_numpy())
+            out["m"] = count(pd.Series(np.where(value > 0, "win", np.where(value < 0, "loss", "push"))))
+    shop = Path("data/line_shop_log.csv")
+    if shop.exists():
+        d = pd.read_csv(shop)
+        out["s"] = (f"model likes it: {count(d.result[d.model_agrees.astype(str) == 'True'])}; "
+                    f"model does not: {count(d.result[d.model_agrees.astype(str) == 'False'])}")
+    return out
+
+
+def guide(key, live):
+    what, columns, trend, head, rows = GUIDE[key]
+    return (f"<p class=text><b>What it is:</b> {what}</p><p class=text><b>Columns:</b> {columns}</p>"
+            f"<p class=text><b>Trend:</b> {trend}</p>" + table(head, rows, mark=False)
+            + f"<p class=text><b>Your paper record so far:</b> {live[key]}</p>")
+
+
 def page(d, now):
     parts = [f"""<!doctype html><meta charset=utf-8><title>Model board</title>
 <meta name=viewport content="width=device-width,initial-scale=1"><style>
 body{{font:14px -apple-system,system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}}
 h2{{margin:28px 0 4px}} p{{margin:2px 0 8px;color:#555}} .scroll{{overflow-x:auto}}
 table{{border-collapse:collapse;white-space:nowrap}} th,td{{border:1px solid #ddd;padding:5px 9px;text-align:left}}
-th{{background:#f2f2f2}} tr.hit td{{background:#e5f4e5}}
+th{{background:#f2f2f2}} .text{{max-width:760px;white-space:normal;line-height:1.45}} tr.hit td{{background:#e5f4e5}}
 </style><h1>Model board</h1><p>Built {now.to_pydatetime().astimezone():%a %b %-d, %-I:%M %p}. Times are your Mac's.
-Green rows meet the rule. Nothing here is a proven edge. {BOOKS_NOTE}</p>"""]
+Green rows meet the rule. Nothing here is a proven edge. {BOOKS_NOTE}</p>
+<p class=text>You need to win 52.4% at -110 to break even. CLV is how many points the line moved your
+way after you took it. Backtest figures were recorded on Dec 29-30 and do not update; your paper
+record does.</p>"""]
     if not len(d):
         return parts[0] + "<p>No upcoming games with lines in the downloaded data.</p>"
-    parts += ["<h2>1. Totals</h2><p>Best lead so far. 100% = line predicted to move 1.5+ and our total 2+ the same way.</p>",
+    live = live_records()
+    parts += ["<h2>1. Totals</h2>" + guide("t", live) +
+              "<p>Closeness 100% = line predicted to move 1.5+ and our total 2+ the same way.</p>",
               ranked(d, "t", ["Predicted move", "Our total", "Best price"],
                      lambda r: [fmt(r.tmove, True), fmt(r.model_total), r.t_best or "-"]),
-              "<h2>2. Off-market spreads</h2><p>100% = 1.5+ points better than the market and our model likes it by 2+.</p>",
+              "<h2>2. Off-market spreads</h2>" + guide("s", live) +
+              "<p>Closeness 100% = 1.5+ points better than the market and our model likes it by 2+.</p>",
               ranked(d, "s", ["Better than market", "Model likes by", "Price"],
                      lambda r: [fmt(r.s_edge, True), fmt(r.s_agree, True), r.s_best]),
-              "<h2>3. Mid-size spreads (watch only)</h2><p>Line 8 to 20 and our model 3+ points off it.</p>",
+              "<h2>3. Mid-size spreads (watch only)</h2>" + guide("w", live) +
+              "<p>Closeness 100% = model 3+ points off the line.</p>",
               ranked(d, "w", ["Model vs line"], lambda r: [fmt(abs(r.model - r.line))]),
-              "<h2>4. Spread movement (about break-even in testing)</h2><p>100% = predicted to move 0.75+.</p>",
+              "<h2>4. Spread movement</h2>" + guide("m", live) +
+              "<p>Closeness 100% = predicted to move 0.75+.</p>",
               ranked(d, "m", ["Predicted move"], lambda r: [fmt(abs(r.move))])]
     spread = lambda v: "-" if pd.isna(v) else f"{-v:+.1f}"
     rows = [[r.when, r.game, spread(r.line), spread(r.model), spread(r.market_rating), spread(r.torvik),
