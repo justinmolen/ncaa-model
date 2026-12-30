@@ -89,6 +89,7 @@ def run():
         done("quick", now)
     if polled:
         script("22_line_shop.py")
+    script("29_board.py", "--no-open")
 
 
 def remove_cron():

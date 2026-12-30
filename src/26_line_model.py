@@ -378,7 +378,7 @@ def predict(upcoming, cutoff, season_now=2027):
     past = pd.concat([data[2026], data[season_now][data[season_now].hp.notna()]])
     ahead = data[season_now]
     ahead = ahead[ahead.id.isin(upcoming.id)].merge(upcoming[["id", "line"]], on="id")
-    out = ahead[["id", "model", "model_total"]].copy()
+    out = ahead[["id", "model", "model_total", "x_mkt"]].rename(columns={"x_mkt": "market_rating"})
     for name, was, close, cols, now in (
             ("predicted_move", "opening", "closing", SPREAD_COLS, "line"),
             ("predicted_total_move", "t_open", "t_close", TOTAL_COLS, "total")):
