@@ -23,6 +23,7 @@ STATE = ROOT / "data"
 HOURS = {"poll": (10, 14, 18, 21),  # odds prices: about 3 credits each
          "full": (9, 19),           # picks with results: 9 CBBD calls
          "quick": (13, 16)}         # new lines only: 2 CBBD calls
+EARLY = timedelta(minutes=2)
 
 
 def last_slot(job, now):
@@ -63,13 +64,16 @@ def script(name, *args):
 
 
 def done(job, now):
-    (STATE / f".last_{job}").write_text(now.isoformat(timespec="seconds"))
+    # never stamp earlier than the slot just served, or it would run twice
+    when = max(now, last_slot(job, now + EARLY))
+    (STATE / f".last_{job}").write_text(when.isoformat(timespec="seconds"))
 
 
 def run():
     now = datetime.now()
-    jobs = due(now)
+    jobs = due(now + EARLY)  # the scheduler can fire a moment before the hour
     if not jobs:
+        print(f"{now:%F %T}: nothing due", flush=True)
         return
     if not online():
         print(f"{now:%F %H:%M}: no connection, will try again at the next time")
