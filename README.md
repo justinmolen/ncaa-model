@@ -35,7 +35,6 @@ Run with `PYTHONPATH=src`.
 
 ## Other tools
 - `src/07_poll_odds.py`: saves odds snapshots.
-- `src/34_opener_watch.py`: every 15 minutes, looks for totals DraftKings or FanDuel just posted (`report` shows opening times).
 - `src/22_line_shop.py`: books offering a better spread than the market.
 - `src/23_pull_players.py`: player box scores.
 - `src/01_pull_torvik_hist.py`, `src/06_save_d1_baseline.py`, `scripts/`: Torvik-based

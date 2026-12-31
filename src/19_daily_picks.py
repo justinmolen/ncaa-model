@@ -170,7 +170,7 @@ def polled_lines(now, known, max_hours=3):
                                "where market in ('spreads', 'totals')", conn)
         except pd.errors.DatabaseError:
             return {}
-        try:  # 34_opener_watch.py also looks for new games between the polls
+        try:  # an opener watcher may also have looked between the polls
             looked = [r[0] for r in conn.execute("select checked_at from opener_checks where asked > 0")]
         except sqlite3.OperationalError:
             looked = []
