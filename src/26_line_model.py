@@ -130,6 +130,68 @@ def market_ratings(df, carried, lam=1.0, half_life=30.0):
     return preds, {t: beta[i] for t, i in ix.items()}
 
 
+def market_totals(df, carried, lam=1.0, half_life=30.0):
+    """The total the betting market usually sets for these teams, from earlier closing totals."""
+    teams = sorted(set(df.home) | set(df.away))
+    ix = {t: i for i, t in enumerate(teams)}
+    n = len(teams)
+    b0 = np.array([0.7 * carried.get(t, 0.0) for t in teams] + [145.0])
+    pen = np.r_[np.full(n, lam), 0.05]
+    A, a = np.zeros((n + 1, n + 1)), np.zeros(n + 1)
+    preds, last = {}, None
+    for day, games in df.groupby("day"):
+        if last is not None:
+            d = 0.5 ** ((day - last).days / half_life)
+            A *= d; a *= d
+        last = day
+        beta = np.linalg.solve(A + np.diag(pen), a + pen * b0)
+        for g in games.itertuples():
+            preds[g.id] = beta[ix[g.home]] + beta[ix[g.away]] + beta[n]
+        for g in games.itertuples():
+            closing = g.total if pd.isna(g.t_close) else g.t_close
+            if pd.isna(closing) or pd.isna(g.hp):
+                continue
+            cols = np.array([ix[g.home], ix[g.away], n])
+            A[np.ix_(cols, cols)] += 1
+            a[cols] += closing
+    beta = np.linalg.solve(A + np.diag(pen), a + pen * b0)
+    return preds, {t: beta[i] for t, i in ix.items()}
+
+
+def total_history(d):
+    """Recent drift of totals: league-wide, and for the two teams, from earlier days only."""
+    d = d.copy()
+    done = d[d.hp.notna()]
+    closing = done.t_close.fillna(done.total)
+    daily = done.assign(move=done.t_close - done.t_open,
+                        over=(done.hp + done.ap - closing).clip(-30, 30)).groupby("day")[["move", "over"]]
+    sums, counts = daily.sum(), daily.count()
+    league = {}
+    for day in d.day.unique():
+        for name, window in (("move", 5), ("over", 10)):
+            keep = [day - pd.Timedelta(days=window).to_pytimedelta() <= x < day for x in sums.index]
+            league[day, name] = sums[name][keep].sum() / (counts[name][keep].sum() + 40)
+    d["x_drift"] = [league[x, "move"] for x in d.day]
+    d["x_overs"] = [league[x, "over"] for x in d.day]
+    over, move, rows = collections.defaultdict(list), collections.defaultdict(list), {}
+    mean = lambda values, n, pad: sum(values[-n:]) / (len(values[-n:]) + pad)
+    for _, games in d.groupby("day"):
+        for g in games.itertuples():
+            rows[g.id] = [mean(x[g.home], n, pad) + mean(x[g.away], n, pad)
+                          for x in (over, move) for n, pad in ((1, 1), (99, 6))]
+        for g in games.itertuples():
+            if pd.isna(g.hp) or pd.isna(g.t_close):
+                continue
+            for team in (g.home, g.away):
+                over[team].append(float(np.clip(g.hp + g.ap - g.t_close, -25, 25)))
+                move[team].append(g.t_close - g.t_open)
+    for i, name in enumerate(("x_over1", "x_over_all", "x_tmove1", "x_tmove_all")):
+        d[name] = [rows[x][i] for x in d.id]
+    d["x_favorite"] = d.opening.abs().fillna(d.close.abs()).fillna(d.model.abs())
+    d["x_games"] = d.groupby("day").id.transform("size")
+    return d
+
+
 def box_scores(season):
     return {(r["gameId"], bool(r["isHome"])): r.get("teamStats") or {}
             for r in bt.load(season, "games_teams")}
@@ -229,13 +291,18 @@ def build(season_now=2027, upcoming=None, cutoff=None, first_out=2026):
             if s in seasons:
                 by_factor[s, name] = preds.set_index("id")
 
-    carried, out = {}, {}
+    carried, usual, out = {}, {}, {}
     for s in seasons:
         market, carried = market_ratings(frames[s], carried)
+        quoted = total_lines(s)
+        lined = frames[s].assign(t_close=[quoted.get(g, (np.nan, np.nan))[1] for g in frames[s].id])
+        market_total, usual = market_totals(lined, usual)
         if s < first_out:
             continue
         out[s] = features(s, frames[s], games, boxes[s], averages[s - 1], main[s], recent[s],
                           {n: by_factor[s, n] for n in FACTORS}, market)
+        out[s]["x_mkt_total"] = out[s].id.map(market_total)
+        out[s] = total_history(out[s])
     return out
 
 
@@ -331,7 +398,8 @@ SPREAD_COLS = ["x_" + c for c in (
     "model_early big model_conf site_conf neutral").split()] + [f"x_ff_{n}" for n in FACTORS] + [
     f"x_ffs_{n}" for n in FACTORS]
 TOTAL_COLS = ["x_" + c for c in (
-    "tgap tref tres tmove slate model_total early neutral confgame month rest b2b").split()] + [
+    "tgap tgapc tref tres tmove slate model_total early neutral confgame month rest b2b mkt_total "
+    "mtgap mtgapc mtslate drift overs over1 over_all tmove1 tmove_all favorite games").split()] + [
     f"x_ffs_{n}" for n in FACTORS]
 
 
@@ -347,7 +415,11 @@ def with_reference(d, spread_ref, total_ref):
     d["x_mgape"] = d.x_mgap * (d.x_mkt_n < 4)
     d["x_tref"] = d[total_ref]
     d["x_tgap"] = d.model_total - d[total_ref]
+    d["x_tgapc"] = np.clip(d.x_tgap, -4, 4)
     d["x_slate"] = d.groupby("day").x_tgap.transform("mean")
+    d["x_mtgap"] = d.x_mkt_total - d[total_ref]
+    d["x_mtgapc"] = np.clip(d.x_mtgap, -4, 4)
+    d["x_mtslate"] = d.groupby("day").x_mtgap.transform("mean")
     return d
 
 
