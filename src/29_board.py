@@ -82,7 +82,7 @@ def board(now):
         r = dict(game_id=g.id, when=tip.to_pydatetime().astimezone().strftime("%a %-I:%M %p"), tip=tip,
                  game=f"{g.away_name} at {g.home_name}", home=g.home_name, away=g.away_name,
                  line=g.line, model=g.model, market_rating=g.market_rating, total=g.total,
-                 model_total=g.model_total, move=g.predicted_move, tmove=g.predicted_total_move,
+                 model_total=g.model_total, polled_open=g.polled_open, move=g.predicted_move, tmove=g.predicted_total_move,
                  torvik=log.torvik_margin.get(g.id, np.nan) if len(log) else np.nan,
                  bad_spread=bool(g.conflict) or abs(g.model - g.line) >= picks.mv.MAX_GAP,
                  bad_total=bool(g.conflict) or abs(g.model_total - g.total) >= 15)
@@ -141,6 +141,8 @@ def main_test(d, opened, now):
     out = []
     for r in d.to_dict("records"):
         opening, found = opened.get(r["game_id"], (np.nan, np.nan))[1], r.get("t_found")
+        if pd.isna(opening):  # the game feed has no opener yet: use our own first sight of it
+            opening = r["polled_open"]
         c_line, c_price = np.nan, ""
         if r.get("t_status") != "PICK, model agrees":
             status = None

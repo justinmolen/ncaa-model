@@ -1,5 +1,11 @@
+"""Save current odds from every US book to data/ncaab.db.
+
+    python src/07_poll_odds.py             # spreads and totals: 2 credits
+    python src/07_poll_odds.py --totals    # totals only: 1 credit
+"""
 import os
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
@@ -16,12 +22,16 @@ url = "https://api.the-odds-api.com/v4/sports/basketball_ncaab/odds"
 params = {
     "apiKey": API_KEY,
     "regions": "us",
-    "markets": "spreads,totals",
+    "markets": "totals" if "--totals" in sys.argv else "spreads,totals",
     "oddsFormat": "american",
 }
 
-resp = requests.get(url, params=params, timeout=30)
-resp.raise_for_status()
+try:
+    resp = requests.get(url, params=params, timeout=30)
+except requests.RequestException as err:  # the full error would print the key
+    sys.exit(f"Could not reach the odds service: {type(err).__name__}")
+if not resp.ok:
+    sys.exit(f"The odds service answered HTTP {resp.status_code}")
 events = resp.json()
 
 captured_at = datetime.now(timezone.utc).isoformat()

@@ -155,6 +155,59 @@ def best_prices(now, known):
     return out
 
 
+def polled_lines(now, known, max_hours=3):
+    """(date, home, away) -> (expected home margin, total, first total seen, when polled).
+
+    From our own odds polls (some hold totals only), DraftKings first and the middle book otherwise. The first
+    total only counts as an opener when a poll in the 3 hours before did not have it.
+    """
+    if not ODDS_DB.exists():
+        return {}
+    with sqlite3.connect(ODDS_DB) as conn:
+        try:
+            odds = pd.read_sql("select captured_at, event_id, commence_time, home_team, away_team, "
+                               "bookmaker, market, outcome_name, point from odds_snapshots "
+                               "where market in ('spreads', 'totals')", conn)
+        except pd.errors.DatabaseError:
+            return {}
+    if odds.empty:
+        return {}
+    odds["seen"] = pd.to_datetime(odds.captured_at, utc=True, format="ISO8601")
+    odds["tip"] = pd.to_datetime(odds.commence_time, utc=True)
+    odds = odds[odds.seen <= now]
+    polls = sorted(odds.seen.unique())
+    before = dict(zip(polls[1:], polls))
+    if not polls or now - polls[-1] > timedelta(hours=max_hours):
+        return {}
+    odds = odds[(odds.tip > now) & (((odds.market == "totals") & (odds.outcome_name == "Over"))
+                                    | ((odds.market == "spreads") & (odds.outcome_name == odds.home_team)))]
+
+    def number(rows):
+        dk = rows[rows.bookmaker == "draftkings"]
+        return float((dk if len(dk) else rows).point.median())
+
+    out = {}
+    for _, event in odds.groupby("event_id"):
+        first = event.iloc[0]
+        home, away = odds_team(first.home_team, known), odds_team(first.away_team, known)
+        last = event[event.seen == polls[-1]]
+        spreads, totals = (last[last.market == m] for m in ("spreads", "totals"))
+        if not home or not away or last.empty:
+            continue
+        seen = event[event.market == "totals"]
+        opener = np.nan
+        if len(seen):
+            start = seen.seen.min()
+            if start in before and start - before[start] <= timedelta(hours=3):
+                opener = number(seen[seen.seen == start])
+        day = first.tip.tz_convert("America/New_York").date()
+        total = number(totals) if len(totals) else np.nan
+        spread = number(spreads) if len(spreads) else np.nan
+        out[day, home, away] = (-spread, total, opener, polls[-1])
+        out[day, away, home] = (spread, total, opener, polls[-1])  # neutral sites
+    return out
+
+
 def refresh(now, quick=False):
     """Re-download the last 10 and next 2 days into files that override older ones."""
     load_dotenv()
@@ -191,6 +244,10 @@ def refresh(now, quick=False):
 def upcoming(now):
     games = {g["id"]: g for g in bt.load(SEASON, "games")}
     lines = {r["gameId"]: r.get("lines") or [] for r in bt.load(SEASON, "lines")}
+    known = {team_key(g[k]) for g in games.values() for k in ("homeTeam", "awayTeam")}
+    polled = polled_lines(now, known)
+    files = (bt.RAW / str(SEASON)).glob("lines_*.json.gz")
+    downloaded = pd.Timestamp(max((f.stat().st_mtime for f in files), default=0), unit="s", tz="UTC")
     rows = []
     for g in games.values():
         start = pd.Timestamp(g["startDate"])
@@ -201,7 +258,15 @@ def upcoming(now):
         quotes = lines.get(g["id"], [])
         ls = [x for x in quotes if not bt.bad_quote(x)]
         spread = bt.median(x.get("spread") for x in ls)
-        if np.isnan(spread):
+        total, conflict = bt.median(x.get("overUnder") for x in ls), len(ls) < len(quotes)
+        # our own poll can have a line before the game feed does, or a newer one
+        day = start.tz_convert("America/New_York").date()
+        own = polled.get((day, team_key(g["homeTeam"]), team_key(g["awayTeam"])))
+        if own and (np.isnan(spread) or own[3] > downloaded):
+            if not np.isnan(own[0]):
+                spread, conflict = -own[0], False
+            total = total if np.isnan(own[1]) else own[1]
+        if np.isnan(spread) and np.isnan(total):
             continue
         rows.append(dict(
             season=SEASON, id=g["id"], day=start.tz_convert("America/New_York").date(),
@@ -209,8 +274,7 @@ def upcoming(now):
             home_name=g["homeTeam"], away_name=g["awayTeam"],
             site=0 if g["neutralSite"] else 1, hp=np.nan, ap=np.nan, poss=np.nan, pace=np.nan,
             line=-spread, open=-bt.median(x.get("spreadOpen") for x in ls),
-            total=bt.median(x.get("overUnder") for x in ls),
-            conflict=len(ls) < len(quotes)))
+            total=total, conflict=conflict, polled_open=own[2] if own else np.nan))
     return pd.DataFrame(rows)
 
 
@@ -281,6 +345,8 @@ def main():
     second = torvik(args.offline)
 
     nxt = upcoming(now)
+    if len(nxt):  # the log needs a spread; games with only a total wait for one
+        nxt = nxt[nxt.line.notna()]
     new, added = [], []
     known = {team_key(g[k]) for g in bt.load(SEASON, "games") for k in ("homeTeam", "awayTeam")}
     prices = best_prices(now, known)

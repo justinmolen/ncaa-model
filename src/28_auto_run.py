@@ -15,35 +15,45 @@ import sqlite3
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "com.ncaab.autorun"
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 STATE = ROOT / "data"
-HOURS = {"poll": (10, 14, 18, 21),  # odds prices: about 3 credits each
-         "full": (9, 19),           # picks with results: 9 CBBD calls
-         "quick": (13, 16)}         # new lines only: 2 CBBD calls
+# Eastern times, wherever the Mac is. DraftKings and FanDuel were posting the next day's
+# totals between about 3 and 4 PM Eastern (Dec 28-31 polls), so most polls sit there.
+EASTERN = ZoneInfo("America/New_York")
+TIMES = {"poll": ("10:00", "12:00", "18:30"),  # spreads and totals: 2 odds credits each
+         "totals": ("14:00", "14:45", "15:15", "15:45", "16:15", "17:00", "21:00"),  # 1 credit each
+         "full": ("10:00",),                    # picks with results: 9 CBBD calls
+         "quick": ("16:15", "18:30", "21:00")}  # new lines only: 2 CBBD calls
 EARLY = timedelta(minutes=2)
+NEVER = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def last_slot(job, now):
     """The most recent scheduled time for this job that is not in the future."""
     days = (now.date(), now.date() - timedelta(days=1))
-    return max(t for d in days for h in HOURS[job]
-               if (t := datetime(d.year, d.month, d.day, h)) <= now)
+    return max(t for d in days for clock in TIMES[job]
+               if (t := datetime.combine(d, datetime.strptime(clock, "%H:%M").time(), EASTERN)) <= now)
 
 
 def last_run(job):
     stamp = STATE / f".last_{job}"
-    return datetime.fromisoformat(stamp.read_text().strip()) if stamp.exists() else datetime.min
+    if not stamp.exists():
+        return NEVER
+    return datetime.fromisoformat(stamp.read_text().strip()).astimezone(EASTERN)  # old stamps: local time
 
 
 def due(now):
-    jobs = [j for j in HOURS if last_run(j) < last_slot(j, now)]
+    jobs = [j for j in TIMES if last_run(j) < last_slot(j, now)]
     if "full" in jobs and "quick" in jobs:  # a full run already covers new lines
         jobs.remove("quick")
+    if "poll" in jobs and "totals" in jobs:  # and a full poll covers totals
+        jobs.remove("totals")
     return jobs
 
 
@@ -72,10 +82,9 @@ def done(job, now):
 
 
 def run():
-    now = datetime.now()
+    now = datetime.now(EASTERN)
     jobs = due(now + EARLY)  # the scheduler can fire a moment before the hour
-    if not jobs:
-        print(f"{now:%F %T}: nothing due", flush=True)
+    if not jobs:  # normal: the timer fires every 15 minutes
         return
     if not online():
         print(f"{now:%F %H:%M}: no connection, will try again at the next time")
@@ -84,6 +93,9 @@ def run():
     polled = "poll" in jobs and script("07_poll_odds.py")
     if polled:
         done("poll", now)
+        done("totals", now)
+    if "totals" in jobs and script("07_poll_odds.py", "--totals"):
+        done("totals", now)
     if "full" in jobs and script("19_daily_picks.py"):
         done("full", now)
         done("quick", now)
@@ -134,6 +146,17 @@ def remove_cron():
         print(f"Removed the old cron jobs (copy saved in {backup}).")
 
 
+def remove_other_timers():
+    """Turn off any other timer that also polls odds, so credits are not spent twice."""
+    for plist in PLIST.parent.glob("*.plist"):
+        if plist == PLIST or b"07_poll_odds" not in plist.read_bytes():
+            continue
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist)], capture_output=True)
+        kept = STATE / f"{plist.name}.off"
+        shutil.move(plist, kept)
+        print(f"Turned off a second odds timer, {plist.stem} (copy saved in {kept}).")
+
+
 def unload():
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
 
@@ -142,18 +165,18 @@ def install():
     STATE.mkdir(exist_ok=True)
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     log = str(STATE / "auto_run.log")
-    hours = sorted({h for job in HOURS.values() for h in job})
     PLIST.write_bytes(plistlib.dumps({
         "Label": LABEL,
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve())],
         "WorkingDirectory": str(ROOT),
-        "StartCalendarInterval": [{"Hour": h, "Minute": 0} for h in hours],
+        "StartCalendarInterval": [{"Minute": m} for m in (0, 15, 30, 45)],
         "RunAtLoad": True,
         "StandardOutPath": log,
         "StandardErrorPath": log,
     }))
     unload()
     subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(PLIST)], check=True)
+    remove_other_timers()
     remove_cron()  # only after the new schedule has loaded
     print(f"Installed. Anything due is running now; see {log}")
 
@@ -167,9 +190,9 @@ def main():
         PLIST.unlink(missing_ok=True)
         print("Automatic runs are off.")
     elif command == "status":
-        for job in HOURS:
+        for job in TIMES:
             when = last_run(job)
-            print(f"{job:6s} last ran {'never' if when == datetime.min else f'{when:%a %b %d %H:%M}'}")
+            print(f"{job:6s} last ran {'never' if when == NEVER else f'{when:%a %b %d %H:%M} Eastern'}")
     else:
         run()
 

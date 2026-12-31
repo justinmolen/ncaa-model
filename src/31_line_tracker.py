@@ -198,14 +198,16 @@ def lines_age_hours(now):
 
 def record_signals(d, now):
     """Save picks the first time they appear, including ones that show up after the first log."""
-    if not len(d) or lines_age_hours(now) > FRESH_HOURS:
+    if not len(d):
         return 0
+    # the main test checks its own prices, so only the other lists need a fresh download
+    keys = list(SECTIONS) if lines_age_hours(now) <= FRESH_HOURS else ["c"]
     old = pd.read_csv(SIGNALS) if SIGNALS.exists() else pd.DataFrame(
         columns=["seen_at", "section", "game_id", "tipoff", "away", "home", "side", "taken"])
     saved = set(zip(old.section, old.game_id))
     opened, new = openers(), []
     for r in d.to_dict("records"):
-        for key in SECTIONS:
+        for key in keys:
             status = r.get(f"{key}_status")
             if not isinstance(status, str) or not status.startswith(("PICK", "MEETS")):
                 continue
