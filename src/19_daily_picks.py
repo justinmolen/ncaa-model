@@ -102,6 +102,8 @@ def torvik(offline):
 
 
 ODDS_DB = Path("data/ncaab.db")
+# Odds API names of the retail books we can bet at; other books only inform the market line
+RETAIL = ("draftkings", "fanduel", "betmgm", "williamhill_us", "betrivers", "espnbet", "fanatics")
 
 
 def odds_team(name, known):
@@ -116,7 +118,7 @@ def odds_team(name, known):
 
 
 def best_prices(now, known):
-    """Best saved spread and total per side, from each book's latest poll before now."""
+    """Best saved retail spread and total per side, from each book's latest poll before now."""
     if not ODDS_DB.exists():
         return {}
     with sqlite3.connect(ODDS_DB) as conn:
@@ -131,7 +133,8 @@ def best_prices(now, known):
         return {}
     odds["seen"] = pd.to_datetime(odds.captured_at, utc=True, format="ISO8601")
     odds["tip"] = pd.to_datetime(odds.commence_time, utc=True)
-    odds = odds[(odds.seen <= now) & (odds.tip > now) & (now - odds.seen <= timedelta(hours=24))]
+    odds = odds[(odds.seen <= now) & (odds.tip > now) & (now - odds.seen <= timedelta(hours=24))
+                & odds.bookmaker.isin(RETAIL)]
     odds = odds.sort_values("seen").groupby(["event_id", "bookmaker", "market", "outcome_name"]).tail(1)
     out = {}
     for _, event in odds.groupby("event_id"):

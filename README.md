@@ -3,7 +3,8 @@
 College basketball ratings, backtests and a daily paper-pick log.
 
 **No betting edge is proven yet.** Totals line movement looked promising in backtests.
-Treat every pick as a paper trade until the log says otherwise.
+The board (`src/29_board.py`) tests one rule, totals at the opener, and says "No bets" until
+50+ graded picks average +1 CLV and win 52.4%+. Everything else on it is research.
 
 ## Daily use
 ```bash
@@ -28,6 +29,7 @@ python src/17_pull_rosters.py
 | `src/21_backtest_line_movement.py` | First spread movement model |
 | `src/24_backtest_absences.py` | Effect of missing regulars |
 | `src/26_line_model.py` | Current ratings, spread and total movement |
+| `src/33_test_totals_edge.py` | Totals lead at the opener, and after the line has moved |
 
 Run with `PYTHONPATH=src`.
 

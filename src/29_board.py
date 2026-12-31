@@ -21,7 +21,11 @@ mine = importlib.import_module("30_my_bets")
 tracker = importlib.import_module("31_line_tracker")
 whos = importlib.import_module("32_whos_out")
 OUT = Path("data/board.html")
-BOOKS_NOTE = "LowVig and Bovada are offshore books."
+BOOKS_NOTE = "Prices shown are from retail books only (DraftKings, FanDuel and similar)."
+# The main test: a totals pick near its opening number, at a retail book, that our total backs.
+NEAR_OPEN, PRICE_HOURS, WORST_PRICE = 1.0, 3, -115
+# What the live record must show before the board calls anything a bet
+NEED_PICKS, NEED_CLV, NEED_WINS = 50, 1.0, 0.524
 
 
 def part(value, target):
@@ -49,7 +53,8 @@ def off_market(now, known):
         key = (first.tip.tz_convert("America/New_York").date(),
                picks.odds_team(first.home_team, known), picks.odds_team(first.away_team, known))
         for name, rows in event.groupby("outcome_name"):
-            rows = rows[rows.price >= -120]
+            books = rows.bookmaker.isin(picks.RETAIL)  # the market line still uses every book
+            rows = rows[(rows.price >= -120) & books]
             if event[event.outcome_name == name].bookmaker.nunique() < 4 or rows.empty:
                 continue
             middle = event[event.outcome_name == name].point.median()
@@ -91,6 +96,7 @@ def board(now):
             r["t_status"] = ("PICK, model agrees" if moving and lean >= 2 else
                              "PICK" if moving else "not yet")
             found = prices.get((*key, "over" if way > 0 else "under"))
+            r["t_found"] = found
             r["t_best"] = f"{found[0]:g} ({found[1]:+d}) {found[2]}" if found else ""
             r["t_tie"] = abs(g.predicted_total_move)
         # off-market spread the model also likes
@@ -117,6 +123,8 @@ def board(now):
         rows.append(r)
     d = pd.DataFrame(rows)
     opened = tracker.openers()
+    if "t_status" in d:
+        d = main_test(d, opened, now)
     for key, col, at in (("t", "total", 1), ("m", "line", 0), ("w", "line", 0)):
         if f"{key}_status" not in d:
             continue
@@ -126,6 +134,74 @@ def board(now):
         d.loc[big & meets, f"{key}_status"] += (
             moved[big & meets].abs().map(lambda v: f" (line moved {v:g} since open: check news)"))
     return d
+
+
+def main_test(d, opened, now):
+    """c_status: PICK only for totals that match what the backtests covered."""
+    out = []
+    for r in d.to_dict("records"):
+        opening, found = opened.get(r["game_id"], (np.nan, np.nan))[1], r.get("t_found")
+        c_line, c_price = np.nan, ""
+        if r.get("t_status") != "PICK, model agrees":
+            status = None
+        elif pd.isna(opening):
+            status = "skip: no opening total to compare with"
+        elif not isinstance(found, tuple) or now - found[3] > timedelta(hours=PRICE_HOURS):
+            status = "wait: no fresh retail price"
+        else:
+            c_line, price, book, _ = found
+            c_price = f"{c_line:g} ({price:+d}) {book}"
+            way = 1 if r["tmove"] > 0 else -1
+            if max(abs(c_line - opening), abs(r["total"] - opening)) > NEAR_OPEN:
+                status = f"skip: line has left its opener ({opening:g})"
+            elif price < WORST_PRICE:
+                status = "skip: price too expensive"
+            elif way * (r["model_total"] - c_line) < 2:
+                status = "skip: our total no longer agrees at this number"
+            else:
+                status = "PICK"
+        out.append((status, c_line, c_price, opening))
+    d["c_status"], d["c_line"], d["c_price"], d["c_open"] = zip(*out)
+    return d
+
+
+def verdict(rows):
+    """(proven, sentence) from the live main-test picks that have closed."""
+    done = [r for r in rows if r["final"] and not pd.isna(r["clv"])]
+    w, l = (sum(r["result"] == x for r in done) for x in ("win", "loss"))
+    clv = float(np.mean([r["clv"] for r in done])) if done else np.nan
+    proven = (len(done) >= NEED_PICKS and clv >= NEED_CLV and w / max(w + l, 1) >= NEED_WINS)
+    live = f"{len(done)} of {NEED_PICKS} picks graded" + (f", {w}-{l}, average CLV {clv:+.2f}" if done else "")
+    return proven, live
+
+
+def main_section(d, now):
+    known = {picks.team_key(g[k]) for g in picks.bt.load(picks.SEASON, "games")
+             for k in ("homeTeam", "awayTeam")}
+    proven, live = verdict(tracker.signal_rows(tracker.history(now, known), "c"))
+    hits = int((d.c_status == "PICK").sum()) if len(d) and "c_status" in d else 0
+    if not proven:
+        head, color = "No bets. Paper only: no edge is proven yet.", "#fff3cd"
+    elif hits:
+        head, color = f"{hits} bet{'s' * (hits != 1)} from the one proven rule.", "#e5f4e5"
+    else:
+        head, color = "The rule has proved itself, but nothing meets it right now.", "#f2f2f2"
+    out = (f"<div class=verdict style='background:{color}'><b>{head}</b><br>Live record: {live}.<br>"
+           f"It turns green only after {NEED_PICKS}+ graded picks with average CLV of +{NEED_CLV:g} "
+           f"or better and {NEED_WINS:.1%}+ wins.</div>"
+           "<h2>The one rule we are testing: totals at the opener</h2>"
+           "<p class=text>Line predicted to move 1.5+, our total 2+ the same way, the number still "
+           f"within {NEAR_OPEN:g} of its opener, at a retail book for {WORST_PRICE} or better. At opening "
+           "numbers these went 418-303 (58.0%) over Jan-Apr 2026 and Nov-Dec 2026. The rule was chosen after "
+           "seeing those games; on games not used to find it (Feb-Apr 2025) it went 44-38 (53.7%). "
+           "Once the line had moved, the Jan-Apr 2026 edge was gone (49-50%), so late picks do not count.</p>")
+    d = d[d.c_status.notna()].sort_values("tip") if len(d) and "c_status" in d else d[:0]
+    if not len(d):
+        return out + "<p>No game meets the rule right now.</p>"
+    return out + table(["Time", "Game", "Side", "Opened", "Retail price", "Our total", "Predicted move", "Status"],
+                       [[r.when, r.game, r.t_pick, fmt(r.c_open), r.c_price or "-", fmt(r.model_total),
+                         fmt(r.tmove, True), "PAPER PICK" if r.c_status == "PICK" and not proven
+                         else r.c_status] for r in d.itertuples()])
 
 
 def table(head, rows, mark=True):
@@ -141,8 +217,14 @@ def ranked(d, prefix, head, extra, top=12):
     d = d[d[f"{prefix}_score"].fillna(0) > 0].sort_values(
         [f"{prefix}_score", f"{prefix}_tie", "tip"], ascending=[False, False, True]).head(top)
     rows = [[i, f"{int(r[prefix + '_score'] * 100 + 1e-9)}%", r["when"], r["game"], r[prefix + "_pick"],
-             *extra(r), r[prefix + "_status"]] for i, (_, r) in enumerate(d.iterrows(), 1)]
-    return table(["#", "Closeness", "Time", "Game", "Side", *head, "Status"], rows)
+             *extra(r), paper(r[prefix + "_status"])] for i, (_, r) in enumerate(d.iterrows(), 1)]
+    return table(["#", "Closeness", "Time", "Game", "Side", *head, "Status"], rows, mark=False)
+
+
+def paper(status):
+    """Only the main test may read like a bet."""
+    return status.replace("PICK, model agrees", "paper, model agrees").replace("PICK", "paper").replace(
+        "MEETS", "paper")
 
 
 def fmt(v, sign=False):
@@ -156,7 +238,7 @@ GUIDE = {
           "will move before tip-off, and take it before it does.",
           "Predicted move: + means we expect the number to rise (take the over), - to fall (under). "
           "Our total: the combined score our ratings project.",
-          "Best lead so far. Picks where our total agrees won more often; when our total is about the "
+          "This list includes late numbers, which did no better than a coin flip in Jan-Apr 2026. Picks where our total agrees won more often; when our total is about the "
           "same as the line, they were near a coin flip. Testing assumed the opening number. Check lineup "
           "news first: with a regular newly out, picks won 42.6% in Jan-Apr 2026 (197 games) but 59.6% "
           "this season (47 games).",
@@ -238,17 +320,19 @@ body{{font:14px -apple-system,system-ui,sans-serif;margin:24px;color:#1b1b1b;bac
 h2{{margin:28px 0 4px}} p{{margin:2px 0 8px;color:#555}} .scroll{{overflow-x:auto}}
 table{{border-collapse:collapse;white-space:nowrap}} th,td{{border:1px solid #ddd;padding:5px 9px;text-align:left}}
 th{{background:#f2f2f2}} .text{{max-width:760px;white-space:normal;line-height:1.45}} tr.hit td{{background:#e5f4e5}}
+.verdict{{max-width:760px;padding:12px 16px;border:1px solid #ddd;margin:12px 0;line-height:1.5}} summary{{cursor:pointer;font-size:18px;font-weight:600;margin:28px 0 8px}}
 </style><h1>Model board</h1><p>Built {now.to_pydatetime().astimezone():%a %b %-d, %-I:%M %p}. Times are your Mac's.
-Green rows meet the rule. Nothing here is a proven edge. {BOOKS_NOTE}</p>
+{BOOKS_NOTE}</p>
 <p class=text>You need to win 52.4% at -110 to break even. CLV is how many points the line moved your
 way after you took it. Backtest figures were recorded on Dec 29-30 and do not update; your paper
 record does.</p>"""]
-    parts += [my_bets(now), tracker.section_html(now)]
+    parts += [main_section(d, now), my_bets(now), tracker.section_html(now)]
     if not len(d):
         return "".join(parts) + "<p>No upcoming games with lines in the downloaded data.</p>"
     parts.append(whos.section_html(d, now))
     live = live_records()
-    parts += ["<h2>1. Totals</h2>" + guide("t", live) +
+    parts += ["<details><summary>Research lists, not bets (open to see)</summary>",
+              "<h2>1. All predicted total moves</h2>" + guide("t", live) +
               "<p>Closeness 100% = line predicted to move 1.5+ and our total 2+ the same way.</p>",
               ranked(d, "t", ["Predicted move", "Our total", "Best price"],
                      lambda r: [fmt(r.tmove, True), fmt(r.model_total), r.t_best or "-"]),
@@ -270,7 +354,7 @@ record does.</p>"""]
     parts += ["<h2>All games, every model</h2><p>Spreads are for the home team (negative = home favored).</p>",
               table(["Time", "Game", "Market spread", "Our model", "Market-based rating", "Torvik",
                      "Predicted closing spread", "Market total", "Our total", "Predicted closing total",
-                     "Note"], rows)]
+                     "Note"], rows), "</details>"]
     return "".join(parts)
 
 
@@ -289,9 +373,13 @@ def main():
     OUT.write_text(page(d, now))
     print(f"{len(d)} games. Board saved to {OUT.resolve()}")
     if len(d) and "t_score" in d:
-        print("\nClosest totals:")
+        ready = d[d.c_status == "PICK"]
+        print(f"\nMain test (totals at the opener): {len(ready)} right now")
+        for r in ready.itertuples():
+            print(f"  {r.when:12s} {r.game}: {r.t_pick}, {r.c_price}")
+        print("\nClosest totals (research only):")
         for r in d.sort_values("t_score", ascending=False).head(5).itertuples():
-            print(f"  {r.t_score:4.0%}  {r.when:12s} {r.game}: {r.t_pick}  [{r.t_status}]")
+            print(f"  {r.t_score:4.0%}  {r.when:12s} {r.game}: {r.t_pick}  [{paper(r.t_status)}]")
     if not args.no_open:
         webbrowser.open(OUT.resolve().as_uri())
 

@@ -178,7 +178,7 @@ def total_lines(season):
     return out
 
 
-def build(season_now=2027, upcoming=None, cutoff=None):
+def build(season_now=2027, upcoming=None, cutoff=None, first_out=2026):
     """Feature tables for 2026 and season_now (with upcoming games added)."""
     seasons = (2025, 2026, season_now)
     frames = {s: bt.season_frame(s) for s in (2024, *seasons)}
@@ -232,7 +232,7 @@ def build(season_now=2027, upcoming=None, cutoff=None):
     carried, out = {}, {}
     for s in seasons:
         market, carried = market_ratings(frames[s], carried)
-        if s == 2025:
+        if s < first_out:
             continue
         out[s] = features(s, frames[s], games, boxes[s], averages[s - 1], main[s], recent[s],
                           {n: by_factor[s, n] for n in FACTORS}, market)

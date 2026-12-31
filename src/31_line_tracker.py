@@ -18,7 +18,7 @@ mine = importlib.import_module("30_my_bets")
 TARGET = {"spread": 0.7, "total": 1.0}  # CLV that roughly breaks even at -110
 # each game is saved once per section, the first time the board shows it as a pick
 SIGNALS = Path("data/signals_log.csv")
-SECTIONS = {"t": "totals", "m": "spread movement", "w": "mid-size spreads"}
+SECTIONS = {"c": "main test", "t": "totals", "m": "spread movement", "w": "mid-size spreads"}
 FRESH_HOURS = 2  # only save a pick if the downloaded lines are this recent
 
 
@@ -211,7 +211,10 @@ def record_signals(d, now):
                 continue
             if (key, r["game_id"]) in saved:
                 continue
-            if key == "t":
+            if key == "c":  # the number at a retail book, not the market median
+                side = "over" if r["tmove"] > 0 else "under"
+                taken = r["c_line"]
+            elif key == "t":
                 side = "over" if r["tmove"] > 0 else "under"
                 taken = r["total"]
             else:
@@ -234,7 +237,7 @@ def signal_rows(lines, key):
     log = pd.read_csv(SIGNALS)
     finals = picks.bt.season_frame(picks.SEASON).set_index("id")
     opened, out = openers(), []
-    kind = "total" if key == "t" else "spread"
+    kind = "total" if key in ("c", "t") else "spread"
     for r in log[log.section == key].itertuples():
         seen = lookup(lines, r.tipoff, r.home, r.away, kind)
         opening = opened.get(r.game_id, (np.nan, np.nan))[kind == "total"]
