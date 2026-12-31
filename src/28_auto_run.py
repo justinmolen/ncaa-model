@@ -9,7 +9,9 @@ missed times are caught up once and API use never exceeds the schedule.
 """
 import os
 import plistlib
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -90,6 +92,25 @@ def run():
     if polled:
         script("22_line_shop.py")
     script("29_board.py", "--no-open")
+    try:
+        backup(now)
+    except (OSError, sqlite3.Error) as err:
+        print(f"Backup failed: {err}")
+
+
+def backup(now):
+    """Copy what cannot be downloaded again into data/backups/<weekday> (seven days kept)."""
+    dest = STATE / "backups" / f"{now:%a}"
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in STATE.glob("*.csv"):  # bets, picks and line logs
+        shutil.copyfile(f, dest / f.name)
+    db = STATE / "ncaab.db"  # odds history
+    if db.exists():
+        source, copy = sqlite3.connect(db), sqlite3.connect(dest / db.name)
+        with copy:
+            source.backup(copy)
+        source.close()
+        copy.close()
 
 
 def remove_cron():

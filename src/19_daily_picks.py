@@ -158,6 +158,9 @@ def refresh(now, quick=False):
     key = os.environ["CBBD_API_KEY"]
     first, last = now.date() - timedelta(days=10), now.date() + timedelta(days=2)
     tag = "recent"
+    finals = [g["startDate"][:10] for g in bt.load(SEASON, "games") if g.get("status") == "final"]
+    if finals:  # after a long break, go back far enough to leave no gap
+        first = min(first, pd.Timestamp(max(finals)).date())
     if quick:  # only upcoming games and their lines: 2 API calls
         first, tag = now.date(), "soon"
     for path in ("games", "lines") if quick else ("games", "games/teams", "lines"):
@@ -173,6 +176,9 @@ def refresh(now, quick=False):
             rows += resp.json()
             start = end + timedelta(days=1)
         dest = bt.RAW / str(SEASON) / f"{path.replace('/', '_')}_2999_{tag}.json.gz"
+        if not quick and dest.exists():  # keep the games that are now older than this window
+            saved = json.loads(gzip.decompress(dest.read_bytes()))
+            rows = [r for r in saved if r["startDate"] < f"{first}T00:00:00"] + rows
         dest.write_bytes(gzip.compress(json.dumps(rows).encode()))
     if not quick:  # the full download replaces anything the light checks saved
         for old in (bt.RAW / str(SEASON)).glob("*_2999_soon.json.gz"):
