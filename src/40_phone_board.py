@@ -3,6 +3,7 @@ No API calls.
 
     python src/40_phone_board.py install   # once: copy now, then again after every rebuild
     python src/40_phone_board.py open      # open it in your browser on the Mac
+                                           # (install also puts "NCAAB Board" on your Desktop)
     python src/40_phone_board.py           # copy once by hand
     python src/40_phone_board.py status    # where it goes and when it last went
     python src/40_phone_board.py remove    # stop copying
@@ -40,6 +41,7 @@ TARGET = FOLDER / "Board.html"
 LABEL = "com.ncaab.phoneboard"
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 LOG = DATA / "phone_board.log"
+DESKTOP_ICON = Path.home() / "Desktop" / "NCAAB Board.html"
 STALE_HOURS = 8
 SIGMA = {"spread": 11.2, "total": 19.9}     # same values as the Pinnacle logger
 NORMAL = statistics.NormalDist()
@@ -325,11 +327,28 @@ def real_python():
     return os.path.realpath(sys.executable)
 
 
+# ---------- desktop ----------
+def desktop_icon():
+    """A Desktop item that opens the latest board in your browser with a double-click."""
+    try:
+        if DESKTOP_ICON.is_symlink() or DESKTOP_ICON.exists():
+            if os.path.realpath(DESKTOP_ICON) == os.path.realpath(LOCAL_COPY):
+                print("Desktop icon \"NCAAB Board\" is already there.")
+                return
+            print(f"Left your existing {DESKTOP_ICON} alone; no Desktop icon added.")
+            return
+        DESKTOP_ICON.symlink_to(LOCAL_COPY)
+        print("Added \"NCAAB Board\" to your Desktop: double-click it to open the board.")
+    except OSError as err:
+        print(f"Couldn't add the Desktop icon ({err.strerror}). Use: python src/40_phone_board.py open")
+
+
 # ---------- timer ----------
 def install():
     code = copy_once()  # from Terminal, so macOS can ask about iCloud Drive here if it wants to
     if code == 1:
         print("Install anyway: it will copy as soon as the board exists.")
+    desktop_icon()
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     PLIST.write_bytes(plistlib.dumps({
         "Label": LABEL,
@@ -354,6 +373,8 @@ def install():
 def remove():
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
     PLIST.unlink(missing_ok=True)
+    if DESKTOP_ICON.is_symlink() and os.path.realpath(DESKTOP_ICON) == os.path.realpath(LOCAL_COPY):
+        DESKTOP_ICON.unlink()
     print("Stopped copying the board to your phone. Board.html stays in iCloud Drive until you delete it.")
 
 
@@ -361,6 +382,7 @@ def status():
     print(f"Board on the Mac: {BOARD} ({'exists' if BOARD.exists() else 'missing'})")
     print(f"Phone copy:       {TARGET} ({'exists' if TARGET.exists() else 'missing'})")
     print(f"Timer:            {'installed' if PLIST.exists() else 'not installed'}")
+    print(f"Desktop icon:     {'yes' if DESKTOP_ICON.is_symlink() else 'no'}")
     if LOG.exists():
         print("Last log lines:\n  " + "\n  ".join(LOG.read_text(errors="replace").strip().splitlines()[-3:]))
 
