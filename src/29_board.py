@@ -156,7 +156,9 @@ GUIDE = {
           "Predicted move: + means we expect the number to rise (take the over), - to fall (under). "
           "Our total: the combined score our ratings project.",
           "Best lead so far. Picks where our total agrees won more often; when our total is about the "
-          "same as the line, they were near a coin flip. Testing assumed the opening number.",
+          "same as the line, they were near a coin flip. Testing assumed the opening number. Check lineup "
+          "news first: with a regular newly out, picks won 42.6% in Jan-Apr 2026 (197 games) but 59.6% "
+          "this season (47 games).",
           ["Totals predicted to move 1.5+", "Jan-Apr 2026", "Nov-Dec 2026"],
           [["All", "621-547 (53.2%)", "164-125 (56.7%), CLV +2.2"],
            ["Our total agrees by 2+", "321-240 (57.2%)", "97-63 (60.6%)"],
