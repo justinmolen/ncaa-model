@@ -40,3 +40,5 @@ Run with `PYTHONPATH=src`.
   error figures are optimistic.
 - `scripts/leak_check.py`: run before and after games to see whether Torvik values change.
 - `archive/`: old scripts, unmaintained.
+
+- `src/31_line_tracker.py`: opening line, line history and CLV for your bets and paper picks (also on the board).

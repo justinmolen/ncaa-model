@@ -18,6 +18,7 @@ import pandas as pd
 
 picks = importlib.import_module("19_daily_picks")
 mine = importlib.import_module("30_my_bets")
+tracker = importlib.import_module("31_line_tracker")
 OUT = Path("data/board.html")
 BOOKS_NOTE = "LowVig and Bovada are offshore books."
 
@@ -207,7 +208,7 @@ def guide(key, live):
             + f"<p class=text><b>Your paper record so far:</b> {live[key]}</p>")
 
 
-def my_bets():
+def my_bets(now):
     bets = mine.read()
     if not len(bets):
         return ""
@@ -229,7 +230,7 @@ Green rows meet the rule. Nothing here is a proven edge. {BOOKS_NOTE}</p>
 <p class=text>You need to win 52.4% at -110 to break even. CLV is how many points the line moved your
 way after you took it. Backtest figures were recorded on Dec 29-30 and do not update; your paper
 record does.</p>"""]
-    parts.append(my_bets())
+    parts += [my_bets(now), tracker.section_html(now)]
     if not len(d):
         return "".join(parts) + "<p>No upcoming games with lines in the downloaded data.</p>"
     live = live_records()
