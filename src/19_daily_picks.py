@@ -170,15 +170,17 @@ def polled_lines(now, known, max_hours=3):
                                "where market in ('spreads', 'totals')", conn)
         except pd.errors.DatabaseError:
             return {}
+        try:  # 34_opener_watch.py also looks for new games between the polls
+            looked = [r[0] for r in conn.execute("select checked_at from opener_checks where asked > 0")]
+        except sqlite3.OperationalError:
+            looked = []
     if odds.empty:
         return {}
     odds["seen"] = pd.to_datetime(odds.captured_at, utc=True, format="ISO8601")
     odds["tip"] = pd.to_datetime(odds.commence_time, utc=True)
     odds = odds[odds.seen <= now]
-    polls = sorted(odds.seen.unique())
+    polls = sorted({*odds.seen, *(pd.Timestamp(t) for t in looked)})
     before = dict(zip(polls[1:], polls))
-    if not polls or now - polls[-1] > timedelta(hours=max_hours):
-        return {}
     odds = odds[(odds.tip > now) & (((odds.market == "totals") & (odds.outcome_name == "Over"))
                                     | ((odds.market == "spreads") & (odds.outcome_name == odds.home_team)))]
 
@@ -190,10 +192,12 @@ def polled_lines(now, known, max_hours=3):
     for _, event in odds.groupby("event_id"):
         first = event.iloc[0]
         home, away = odds_team(first.home_team, known), odds_team(first.away_team, known)
-        last = event[event.seen == polls[-1]]
-        spreads, totals = (last[last.market == m] for m in ("spreads", "totals"))
-        if not home or not away or last.empty:
+        fresh = event[now - event.seen <= timedelta(hours=max_hours)]
+        if not home or not away or fresh.empty:
             continue
+        # each market's latest poll, since some polls hold totals or new games only
+        spreads, totals = (rows[rows.seen == rows.seen.max()]
+                           for rows in (fresh[fresh.market == m] for m in ("spreads", "totals")))
         seen = event[event.market == "totals"]
         opener = np.nan
         if len(seen):
@@ -203,8 +207,8 @@ def polled_lines(now, known, max_hours=3):
         day = first.tip.tz_convert("America/New_York").date()
         total = number(totals) if len(totals) else np.nan
         spread = number(spreads) if len(spreads) else np.nan
-        out[day, home, away] = (-spread, total, opener, polls[-1])
-        out[day, away, home] = (spread, total, opener, polls[-1])  # neutral sites
+        out[day, home, away] = (-spread, total, opener, fresh.seen.max())
+        out[day, away, home] = (spread, total, opener, fresh.seen.max())  # neutral sites
     return out
 
 

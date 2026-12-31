@@ -84,10 +84,15 @@ def done(job, now):
 def run():
     now = datetime.now(EASTERN)
     jobs = due(now + EARLY)  # the scheduler can fire a moment before the hour
-    if not jobs:  # normal: the timer fires every 15 minutes
-        return
     if not online():
-        print(f"{now:%F %H:%M}: no connection, will try again at the next time")
+        if jobs:
+            print(f"{now:%F %H:%M}: no connection, will try again at the next time")
+        return
+    known = openers_caught()
+    script("34_opener_watch.py")  # every 15 minutes; free unless a new total is up
+    if not jobs:
+        if openers_caught() > known:  # rate new games while the opener is still there
+            script("29_board.py", "--no-open")
         return
     # prices first so the picks see them, line shop last so it sees new picks
     polled = "poll" in jobs and script("07_poll_odds.py")
@@ -109,6 +114,14 @@ def run():
         backup(now)
     except (OSError, sqlite3.Error) as err:
         print(f"Backup failed: {err}")
+
+
+def openers_caught():
+    try:
+        with sqlite3.connect(STATE / "ncaab.db", timeout=30) as conn:
+            return conn.execute("select count(*) from openers").fetchone()[0]
+    except sqlite3.Error:
+        return 0
 
 
 def weekly_players(now):
