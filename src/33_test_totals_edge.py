@@ -6,6 +6,9 @@ A pick: total predicted to move 1.5+, with our total 2+ points the same way.
 Each period is predicted by a movement model fitted on other games. The last
 one, Feb-Apr 2025, was not used to find the rule, but its movement model learns
 from later seasons and the ratings were tuned on that season.
+Ratings here include the night before each game, but lines open before those
+games end. Leaving that night out gives 325-243, 96-63 and 42-41 at the opener
+(branch totals-candidate, experiments/), so read these results as a bit high.
 """
 import datetime as dt
 import importlib

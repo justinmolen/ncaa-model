@@ -225,7 +225,8 @@ def record_signals(d, now):
                 taken = -r["line"] if home else r["line"]
             new.append(dict(seen_at=now.isoformat(), section=key, game_id=r["game_id"],
                             tipoff=r["tip"].isoformat(), away=r["away"], home=r["home"],
-                            side=side, taken=taken))
+                            side=side, taken=taken,
+                            predicted=r["move"] if key == "m" else r.get("tmove")))
     if new:
         SIGNALS.parent.mkdir(exist_ok=True)
         fresh = pd.DataFrame(new)

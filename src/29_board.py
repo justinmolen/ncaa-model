@@ -194,8 +194,9 @@ def main_section(d, now):
            "<h2>The one rule we are testing: totals at the opener</h2>"
            "<p class=text>Line predicted to move 1.5+, our total 2+ the same way, the number still "
            f"within {NEAR_OPEN:g} of its opener, at a retail book for {WORST_PRICE} or better. At opening "
-           "numbers these went 418-303 (58.0%) over Jan-Apr 2026 and Nov-Dec 2026. The rule was chosen after "
-           "seeing those games; on games not used to find it (Feb-Apr 2025) it went 44-38 (53.7%). "
+           "numbers these went 421-306 (57.9%) over Jan-Apr 2026 and Nov-Dec 2026. The rule was chosen after "
+           "seeing those games; on games not used to find it (Feb-Apr 2025) it went 42-41 (50.6%). These "
+           "counts leave out the previous night's results, which are not in yet when lines open. "
            "Once the line had moved, the Jan-Apr 2026 edge was gone (49-50%), so late picks do not count.</p>")
     d = d[d.c_status.notna()].sort_values("tip") if len(d) and "c_status" in d else d[:0]
     if not len(d):
