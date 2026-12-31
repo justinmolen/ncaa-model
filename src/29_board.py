@@ -19,6 +19,7 @@ import pandas as pd
 picks = importlib.import_module("19_daily_picks")
 mine = importlib.import_module("30_my_bets")
 tracker = importlib.import_module("31_line_tracker")
+whos = importlib.import_module("32_whos_out")
 OUT = Path("data/board.html")
 BOOKS_NOTE = "LowVig and Bovada are offshore books."
 
@@ -245,6 +246,7 @@ record does.</p>"""]
     parts += [my_bets(now), tracker.section_html(now)]
     if not len(d):
         return "".join(parts) + "<p>No upcoming games with lines in the downloaded data.</p>"
+    parts.append(whos.section_html(d, now))
     live = live_records()
     parts += ["<h2>1. Totals</h2>" + guide("t", live) +
               "<p>Closeness 100% = line predicted to move 1.5+ and our total 2+ the same way.</p>",

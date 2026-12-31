@@ -43,3 +43,4 @@ Run with `PYTHONPATH=src`.
 
 - `src/31_line_tracker.py`: opening line, line history and CLV for your bets and paper picks (also on the board).
 - Scheduled runs copy the pick logs, bets and odds database to `data/backups/<weekday>`.
+- `src/32_whos_out.py`: list players who are out and see how our spread and total change.

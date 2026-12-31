@@ -91,11 +91,21 @@ def run():
         done("quick", now)
     if polled:
         script("22_line_shop.py")
+    weekly_players(now)
     script("29_board.py", "--no-open")
     try:
         backup(now)
     except (OSError, sqlite3.Error) as err:
         print(f"Backup failed: {err}")
+
+
+def weekly_players(now):
+    """Player box scores once a week (1 or 2 CBBD calls), for 32_whos_out.py."""
+    if now - last_run("players") < timedelta(days=7):
+        return
+    season = now.year + (now.month >= 11)
+    if script("23_pull_players.py", "--seasons", str(season)):
+        (STATE / ".last_players").write_text(now.isoformat(timespec="seconds"))
 
 
 def backup(now):
