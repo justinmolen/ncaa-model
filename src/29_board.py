@@ -73,7 +73,7 @@ def board(now):
         tip = pd.Timestamp(g.tipoff)
         key = (tip.tz_convert("America/New_York").date(),
                picks.team_key(g.home_name), picks.team_key(g.away_name))
-        r = dict(when=tip.to_pydatetime().astimezone().strftime("%a %-I:%M %p"), tip=tip,
+        r = dict(game_id=g.id, when=tip.to_pydatetime().astimezone().strftime("%a %-I:%M %p"), tip=tip,
                  game=f"{g.away_name} at {g.home_name}", home=g.home_name, away=g.away_name,
                  line=g.line, model=g.model, market_rating=g.market_rating, total=g.total,
                  model_total=g.model_total, move=g.predicted_move, tmove=g.predicted_total_move,
@@ -114,7 +114,17 @@ def board(now):
             r["w_pick"] = f"{g.home_name} {-g.line:+g}" if home else f"{g.away_name} {g.line:+g}"
             r["w_status"] = "MEETS" if abs(g.model - g.line) >= 3 else "not yet"
         rows.append(r)
-    return pd.DataFrame(rows)
+    d = pd.DataFrame(rows)
+    opened = tracker.openers()
+    for key, col, at in (("t", "total", 1), ("m", "line", 0), ("w", "line", 0)):
+        if f"{key}_status" not in d:
+            continue
+        moved = d[col] - d.game_id.map(lambda g: opened.get(g, (np.nan, np.nan))[at])
+        big = moved.abs() >= 2
+        meets = d[f"{key}_status"].fillna("").str.startswith(("PICK", "MEETS"))
+        d.loc[big & meets, f"{key}_status"] += (
+            moved[big & meets].abs().map(lambda v: f" (line moved {v:g} since open: check news)"))
+    return d
 
 
 def table(head, rows, mark=True):
@@ -267,6 +277,10 @@ def main():
     args = p.parse_args()
     now = pd.Timestamp(args.now, tz="UTC") if args.now else pd.Timestamp.now(tz="UTC")
     d = board(now)
+    if not args.now:
+        added = tracker.record_signals(d, now)
+        if added:
+            print(f"{added} new picks saved to {tracker.SIGNALS}")
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(page(d, now))
     print(f"{len(d)} games. Board saved to {OUT.resolve()}")

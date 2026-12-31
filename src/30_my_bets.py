@@ -85,7 +85,7 @@ def rows(bets):
         pick = f"{b.team} {b.line:+g}" if b.market == "spread" else f"{b.market.title()} {b.line:g}"
         out.append([i, b.date, b.game, pick, f"{int(b.price):+d}",
                     b.result if pd.notna(b.result) else "open",
-                    f"{b.clv:+.1f}" if pd.notna(b.clv) else "-"])
+                    f"{round(float(b.clv), 1) + 0.0:+.1f}" if pd.notna(b.clv) else "-"])
     return out
 
 

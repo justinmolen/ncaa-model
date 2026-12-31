@@ -8,6 +8,7 @@ is final, it compares with the latest saved poll (marked "so far").
 import html
 import importlib
 import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,10 @@ import pandas as pd
 picks = importlib.import_module("19_daily_picks")
 mine = importlib.import_module("30_my_bets")
 TARGET = {"spread": 0.7, "total": 1.0}  # CLV that roughly breaks even at -110
+# each game is saved once per section, the first time the board shows it as a pick
+SIGNALS = Path("data/signals_log.csv")
+SECTIONS = {"t": "totals", "m": "spread movement", "w": "mid-size spreads"}
+FRESH_HOURS = 2  # only save a pick if the downloaded lines are this recent
 
 
 def day_of(tip):
@@ -184,6 +189,82 @@ def paper_rows(lines, group):
     return out
 
 
+def lines_age_hours(now):
+    files = list(Path(f"data/raw/cbbd/{picks.SEASON}").glob("lines_*.json.gz"))
+    if not files:
+        return np.inf
+    return (now.timestamp() - max(f.stat().st_mtime for f in files)) / 3600
+
+
+def record_signals(d, now):
+    """Save picks the first time they appear, including ones that show up after the first log."""
+    if not len(d) or lines_age_hours(now) > FRESH_HOURS:
+        return 0
+    old = pd.read_csv(SIGNALS) if SIGNALS.exists() else pd.DataFrame(
+        columns=["seen_at", "section", "game_id", "tipoff", "away", "home", "side", "taken"])
+    saved = set(zip(old.section, old.game_id))
+    opened, new = openers(), []
+    for r in d.to_dict("records"):
+        for key in SECTIONS:
+            status = r.get(f"{key}_status")
+            if not isinstance(status, str) or not status.startswith(("PICK", "MEETS")):
+                continue
+            if (key, r["game_id"]) in saved:
+                continue
+            if key == "t":
+                side = "over" if r["tmove"] > 0 else "under"
+                taken = r["total"]
+            else:
+                home = r["move"] > 0 if key == "m" else r["model"] > r["line"]
+                side = "home" if home else "away"
+                taken = -r["line"] if home else r["line"]
+            new.append(dict(seen_at=now.isoformat(), section=key, game_id=r["game_id"],
+                            tipoff=r["tip"].isoformat(), away=r["away"], home=r["home"],
+                            side=side, taken=taken))
+    if new:
+        SIGNALS.parent.mkdir(exist_ok=True)
+        fresh = pd.DataFrame(new)
+        (pd.concat([old, fresh]) if len(old) else fresh).to_csv(SIGNALS, index=False)
+    return len(new)
+
+
+def signal_rows(lines, key):
+    if not SIGNALS.exists():
+        return []
+    log = pd.read_csv(SIGNALS)
+    finals = picks.bt.season_frame(picks.SEASON).set_index("id")
+    opened, out = openers(), []
+    kind = "total" if key == "t" else "spread"
+    for r in log[log.section == key].itertuples():
+        seen = lookup(lines, r.tipoff, r.home, r.away, kind)
+        opening = opened.get(r.game_id, (np.nan, np.nan))[kind == "total"]
+        done = r.game_id in finals.index
+        closing, result = np.nan, "open"
+        if kind == "total":
+            sign = 1 if r.side == "over" else -1
+            pick = f"{r.side.title()} {r.taken:g}"
+            if done:
+                closing = finals.total.loc[r.game_id]
+                value = sign * (finals.hp.loc[r.game_id] + finals.ap.loc[r.game_id] - r.taken)
+        else:
+            home, sign = r.side == "home", -1
+            opening = -opening if home else opening
+            if seen is not None:
+                seen = -seen if home else seen
+            pick = f"{r.home if home else r.away} {r.taken:+g}"
+            if done:
+                close = finals.close.loc[r.game_id]
+                closing = -close if home else close
+                margin = finals.hp.loc[r.game_id] - finals.ap.loc[r.game_id]
+                value = (margin if home else -margin) + r.taken
+        if done:
+            result = "win" if value > 0 else "loss" if value < 0 else "push"
+        out.append(dict(kind=kind, date=str(day_of(r.tipoff)), game=f"{r.away} at {r.home}", pick=pick,
+                        result=result, opening=opening,
+                        **follow(seen, sign, float(r.taken), closing)))
+    return out
+
+
 def summary(rows, word="picks"):
     clv = np.array([r["clv"] for r in rows if not pd.isna(r["clv"])], dtype=float)
     w = sum(r["result"] == "win" for r in rows)
@@ -213,7 +294,7 @@ def numbers(r):
     fmt = (lambda v: f"{v:+g}") if r["kind"] == "spread" else (lambda v: f"{v:g}")
     path = " → ".join(fmt(v) for v in r["path"][-6:]) or "-"
     last = "-" if pd.isna(r["last"]) else fmt(r["last"])
-    clv = "-" if pd.isna(r["clv"]) else f"{r['clv']:+.1f}" + ("" if r["final"] else " so far")
+    clv = "-" if pd.isna(r["clv"]) else f"{round(r['clv'], 1) + 0.0:+.1f}" + ("" if r["final"] else " so far")
     opening = "-" if pd.isna(r["opening"]) else fmt(r["opening"])
     return opening, path, last, clv
 
@@ -259,6 +340,24 @@ def section_html(now):
         if len(shown) > 25:
             part += f"<p>Showing the newest 25 of {len(shown)}; the summary counts all of them.</p>"
         out += (f"<h3>{title}</h3><p>{html.escape(summary(rows, "bets" if title == "My bets" else "picks"))} Break-even needs {needed}.</p>{part}")
+    late = signal_summaries(lines)
+    if late:
+        out += ("<h3>Picks as they first appeared</h3><p class=text>Every pick the board has shown, at "
+                "the number on screen the first time, including ones that appeared after the line had "
+                "already moved. The tests only covered opening lines, so this is how we find out whether "
+                "later picks are any good.</p>")
+        for title, rows in late:
+            out += f"<p><b>{html.escape(title)}</b></p>" + table(
+                sorted(rows, key=lambda r: r["date"], reverse=True)[:15])
+    return out
+
+
+def signal_summaries(lines):
+    out = []
+    for key, name in SECTIONS.items():
+        rows = signal_rows(lines, key)
+        if rows:
+            out.append((f"{name.capitalize()}: {summary(rows)}", rows))
     return out
 
 
