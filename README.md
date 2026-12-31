@@ -35,6 +35,7 @@ Run with `PYTHONPATH=src`.
 
 ## Other tools
 - `src/07_poll_odds.py`: saves odds snapshots.
+- `src/34_waiting_games.py`: free check, logged noon to 9 PM Eastern, of which games of tomorrow still lack a total.
 - `src/22_line_shop.py`: books offering a better spread than the market.
 - `src/23_pull_players.py`: player box scores.
 - `src/01_pull_torvik_hist.py`, `src/06_save_d1_baseline.py`, `scripts/`: Torvik-based

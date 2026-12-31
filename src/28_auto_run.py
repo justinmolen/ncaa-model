@@ -84,6 +84,9 @@ def done(job, now):
 def run():
     now = datetime.now(EASTERN)
     jobs = due(now + EARLY)  # the scheduler can fire a moment before the hour
+    if 12 <= (now + EARLY).hour < 21 and online(wait=0):
+        # log only for now: free check of which games of tomorrow still lack a total
+        script("34_waiting_games.py")
     if not jobs:  # normal: the timer fires every 15 minutes
         return
     if not online():
