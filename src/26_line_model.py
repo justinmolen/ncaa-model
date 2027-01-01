@@ -247,7 +247,7 @@ def features(season, frame, games, box, average3, main, recent, by_factor, marke
         if not g["neutralSite"]:
             states[g["homeTeamId"]][g.get("state")] += 1
     hist = collections.defaultdict(lambda: collections.defaultdict(list))
-    conf, elo, rows = collections.defaultdict(list), {}, {}
+    conf, elo, rows, scheduled = collections.defaultdict(list), {}, {}, {}
     mean = lambda h, k, n, pad: sum(h[k][-n:]) / (len(h[k][-n:]) + pad) if h[k] else 0.0
     for day, today in d.groupby("day"):
         for g in today.itertuples():
@@ -256,7 +256,8 @@ def features(season, frame, games, box, average3, main, recent, by_factor, marke
             for team, league, where in ((g.home, meta["homeConference"], "home_res"),
                                         (g.away, meta["awayConference"], "road_res")):
                 h = hist[team]
-                rest = min((day - h["day"][-1]).days, 10) if h["day"] else 10
+                # a game tonight counts as a game before tomorrow, even with no result yet
+                rest = min((day - scheduled[team]).days, 10) if team in scheduled else 10
                 state = states[team].most_common(1)
                 sides.append(dict(
                     rest=rest, b2b=float(rest <= 1), played=len(h["day"]),
@@ -289,6 +290,7 @@ def features(season, frame, games, box, average3, main, recent, by_factor, marke
             f["month"] = (day.month - 11) % 12
             rows[g.id] = f
         for g in today.itertuples():  # results become history only after the day
+            scheduled[g.home] = scheduled[g.away] = day
             if pd.isna(g.hp):
                 continue
             meta = games[season][g.id]

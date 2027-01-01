@@ -225,7 +225,7 @@ def record_signals(d, now):
                 taken = -r["line"] if home else r["line"]
             new.append(dict(seen_at=now.isoformat(), section=key, game_id=r["game_id"],
                             tipoff=r["tip"].isoformat(), away=r["away"], home=r["home"],
-                            side=side, taken=taken,
+                            side=side, taken=taken, market=r["total"] if key in ("c", "t") else taken,
                             predicted=r["move"] if key == "m" else r.get("tmove")))
     if new:
         SIGNALS.parent.mkdir(exist_ok=True)
@@ -267,6 +267,8 @@ def signal_rows(lines, key):
             result = "win" if value > 0 else "loss" if value < 0 else "push"
         out.append(dict(kind=kind, date=str(day_of(r.tipoff)), game=f"{r.away} at {r.home}", pick=pick,
                         result=result, opening=opening,
+                        # movement of the market's own number: no credit for shopping between books
+                        moved=sign * (closing - getattr(r, "market", np.nan)),
                         **follow(seen, sign, float(r.taken), closing)))
     return out
 

@@ -169,11 +169,11 @@ def main_test(d, opened, now):
 
 def verdict(rows):
     """(proven, sentence) from the live main-test picks that have closed."""
-    done = [r for r in rows if r["final"] and not pd.isna(r["clv"])]
+    done = [r for r in rows if r["final"] and not pd.isna(r["moved"])]
     w, l = (sum(r["result"] == x for r in done) for x in ("win", "loss"))
-    clv = float(np.mean([r["clv"] for r in done])) if done else np.nan
+    clv = float(np.mean([r["moved"] for r in done])) if done else np.nan
     proven = (len(done) >= NEED_PICKS and clv >= NEED_CLV and w / max(w + l, 1) >= NEED_WINS)
-    live = f"{len(done)} of {NEED_PICKS} picks graded" + (f", {w}-{l}, average CLV {clv:+.2f}" if done else "")
+    live = f"{len(done)} of {NEED_PICKS} picks graded" + (f", {w}-{l}, market moved our way {clv:+.2f} on average" if done else "")
     return proven, live
 
 
@@ -189,14 +189,16 @@ def main_section(d, now):
     else:
         head, color = "The rule has proved itself, but nothing meets it right now.", "#f2f2f2"
     out = (f"<div class=verdict style='background:{color}'><b>{head}</b><br>Live record: {live}.<br>"
-           f"It turns green only after {NEED_PICKS}+ graded picks with average CLV of +{NEED_CLV:g} "
-           f"or better and {NEED_WINS:.1%}+ wins.</div>"
+           f"It turns green only after {NEED_PICKS}+ graded picks where the market moves our way by {NEED_CLV:g}+ "
+           f"on average, not counting gains from shopping between books, and {NEED_WINS:.1%}+ wins.</div>"
            "<h2>The one rule we are testing: totals at the opener</h2>"
            "<p class=text>Line predicted to move 1.5+, our total 2+ the same way, the number still "
            f"within {NEAR_OPEN:g} of its opener, at a retail book for {WORST_PRICE} or better. At opening "
            "numbers these went 421-306 (57.9%) over Jan-Apr 2026 and Nov-Dec 2026. The rule was chosen after "
            "seeing those games; on games not used to find it (Feb-Apr 2025) it went 42-41 (50.6%). These "
            "counts leave out the previous night's results, which are not in yet when lines open. "
+           "Getting a number 1 point worse than the opener cut the win rate from 57% to 55%, and 2 points "
+           "worse left it at about break-even. "
            "Once the line had moved, the Jan-Apr 2026 edge was gone (49-50%), so late picks do not count.</p>")
     d = d[d.c_status.notna()].sort_values("tip") if len(d) and "c_status" in d else d[:0]
     if not len(d):
