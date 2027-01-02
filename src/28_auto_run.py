@@ -27,7 +27,8 @@ STATE = ROOT / "data"
 # totals between about 3 and 4 PM Eastern (Dec 28-31 polls), so most polls sit there.
 EASTERN = ZoneInfo("America/New_York")
 TIMES = {"poll": ("10:00", "12:00", "18:30"),  # spreads and totals: 2 odds credits each
-         "totals": ("14:00", "14:45", "15:15", "15:45", "16:15", "17:00", "21:00"),  # 1 credit each
+         # 1 credit each; the full Saturday Jan 2 slate had a second wave of openers after 5 PM
+         "totals": ("14:00", "14:45", "15:15", "15:45", "16:15", "17:30", "19:15", "20:00", "21:00"),
          "full": ("10:00",),                    # picks with results: 9 CBBD calls
          "quick": ("16:15", "18:30", "21:00")}  # new lines only: 2 CBBD calls
 EARLY = timedelta(minutes=2)
